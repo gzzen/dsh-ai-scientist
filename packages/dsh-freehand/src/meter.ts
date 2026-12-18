@@ -1,10 +1,26 @@
 /**
  * FreeHand resource meter: disjoint token accounting, USD cost estimation,
- * and exact `[harness] turn ...` status line formatting.
+ * exact `[harness] turn ...` status line formatting, and standalone Cordis plugin.
+ *
+ * Works both alongside `freehand-context` (delivering the status line via
+ * `ctx.freehand.addNote()` and syncing token/cost counters to `.state/meta.json`)
+ * and standalone on `dsh-core` without `freehand-context` (injecting the status
+ * line via `agent/pre-step`).
  */
 
+import type { Context } from '@deepseek-ai/cordis'
+import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import type { FreeHandSessionMeta, ModelPricing } from './types.ts'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import {
+  FreeHandConfigSchema,
+  resolveFreeHandConfig,
+  type FreeHandConfig,
+  type FreeHandService,
+  type FreeHandSessionMeta,
+  type ModelPricing,
+} from './types.ts'
 
 function perMillion(inp: number, cached: number, write: number, out: number): ModelPricing {
   return {
@@ -115,4 +131,160 @@ export function formatFreeHandStatusLine(
     + `${costStr}`
     + ` | ${elapsedMin.toFixed(1)} min elapsed`
   )
+}
+
+interface MeterSessionState {
+  meta: FreeHandSessionMeta
+  lastProcessedSeq: number
+  pendingStatusLine?: string
+}
+
+function createMeterMeta(sessionId: SessionId, contextWindow?: number): FreeHandSessionMeta {
+  return {
+    sessionId: String(sessionId),
+    turn: 0,
+    bashCalls: 0,
+    toolCalls: 0,
+    inputTokens: 0,
+    cachedTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    lastContextTokens: 0,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    costUsd: 0,
+    costKnown: true,
+    t0: Date.now(),
+    elapsedS: 0,
+    transcriptSha: '',
+    transcriptEdits: 0,
+    transcriptEditPending: false,
+  }
+}
+
+function syncMetaToFreeHand(source: FreeHandSessionMeta, target: FreeHandSessionMeta): void {
+  target.inputTokens = source.inputTokens
+  target.cachedTokens = source.cachedTokens
+  target.cacheWriteTokens = source.cacheWriteTokens
+  target.outputTokens = source.outputTokens
+  target.lastContextTokens = source.lastContextTokens
+  target.costUsd = source.costUsd
+  target.costKnown = source.costKnown
+  if (source.contextWindow !== undefined) target.contextWindow = source.contextWindow
+  if (source.provider !== undefined) target.provider = source.provider
+  if (source.model !== undefined) target.model = source.model
+}
+
+export const name = 'freehand-meter'
+export const inject = ['agents', 'sessions']
+export const Config = FreeHandConfigSchema
+
+export function apply(ctx: Context, config: FreeHandConfig = {}): void {
+  const resolved = resolveFreeHandConfig(config)
+  const states = new Map<SessionId, MeterSessionState>()
+
+  const getFreeHand = (): FreeHandService | undefined =>
+    ctx.get('freehand' as never) as FreeHandService | undefined
+
+  const ensureMeter = (sessionId: SessionId): MeterSessionState => {
+    let state = states.get(sessionId)
+    if (state) return state
+
+    const freehandState = getFreeHand()?.getSession(sessionId)
+    const meta = createMeterMeta(sessionId, resolved.contextWindow)
+    if (freehandState) {
+      meta.t0 = freehandState.meta.t0
+      meta.turn = freehandState.meta.turn
+      meta.inputTokens = freehandState.meta.inputTokens
+      meta.cachedTokens = freehandState.meta.cachedTokens
+      meta.cacheWriteTokens = freehandState.meta.cacheWriteTokens
+      meta.outputTokens = freehandState.meta.outputTokens
+      meta.lastContextTokens = freehandState.meta.lastContextTokens
+      meta.costUsd = freehandState.meta.costUsd
+      meta.costKnown = freehandState.meta.costKnown
+      if (freehandState.meta.contextWindow !== undefined && resolved.contextWindow === undefined) {
+        meta.contextWindow = freehandState.meta.contextWindow
+      }
+    }
+
+    state = {
+      meta,
+      lastProcessedSeq: -1,
+    }
+    states.set(sessionId, state)
+    return state
+  }
+
+  ctx.on('session/event', (session: Session, event: SessionEvent) => {
+    const state = ensureMeter(session.id)
+    if (event.seq <= state.lastProcessedSeq) return
+    state.lastProcessedSeq = event.seq
+
+    if (event.type === 'request/context') {
+      state.meta.provider = event.data.provider
+      state.meta.model = event.data.model
+      if (event.data.contextWindow !== undefined && resolved.contextWindow === undefined) {
+        state.meta.contextWindow = event.data.contextWindow
+      }
+      const fhState = getFreeHand()?.getSession(session.id)
+      if (fhState) syncMetaToFreeHand(state.meta, fhState.meta)
+      return
+    }
+
+    if (event.type === 'assistant/message') {
+      state.meta.turn += 1
+      const msg = event.data.message
+      state.meta.provider = msg.source.provider
+      state.meta.model = msg.source.model
+
+      if (event.data.usage) {
+        accountTokenUsage(state.meta, event.data.usage, msg.source.model, resolved.pricingPerToken)
+      }
+
+      const fhState = getFreeHand()?.getSession(session.id)
+      if (fhState) syncMetaToFreeHand(state.meta, fhState.meta)
+      return
+    }
+
+    if (event.type === 'step/end') {
+      if (!resolved.statusLine || state.meta.turn <= 0) return
+      const line = formatFreeHandStatusLine(state.meta, {
+        ...(resolved.contextWindow !== undefined ? { contextWindowOverride: resolved.contextWindow } : {}),
+      })
+
+      const freehand = getFreeHand()
+      if (freehand) {
+        const fhState = freehand.ensureSession(session.id)
+        syncMetaToFreeHand(state.meta, fhState.meta)
+        freehand.addNote(session.id, line, { stepEndSeq: event.seq })
+      } else {
+        // Standalone mode (no freehand-context mounted): `session/event` cannot
+        // re-enter `session.append()` via `agent.inject()`, so hold the line and
+        // attach it in `agent/pre-step` before the next model request.
+        state.pendingStatusLine = line
+      }
+      return
+    }
+  })
+
+  ctx.on('agent/pre-step', async ({ agent }, next): Promise<PreStepDecision> => {
+    const decision = await next()
+    if (decision.kind !== 'enter' || getFreeHand()) return decision
+    const state = states.get(agent.session.id)
+    if (!state?.pendingStatusLine) return decision
+
+    const line = state.pendingStatusLine
+    state.pendingStatusLine = undefined
+    const statusMsg = createUserMessage({
+      content: [{ type: 'text', text: line }],
+      source: { kind: 'user' },
+    })
+    return {
+      ...decision,
+      messages: [statusMsg, ...decision.messages],
+    }
+  })
+
+  ctx.on('agent/disposed', ({ agent }) => {
+    states.delete(agent.session.id)
+  })
 }

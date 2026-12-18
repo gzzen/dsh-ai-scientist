@@ -200,6 +200,10 @@ export interface FreeHandSessionState {
   pendingMessages?: Message[]
   /** Last processed dsh Session event sequence number. */
   lastProcessedSeq: number
+  /** Seq of the most recent `step/end` handled by freehand-context (for order-independent addNote). */
+  lastStepEndSeq: number
+  /** Index in `items` of the harness note item flushed at `lastStepEndSeq`, if any. */
+  lastStepEndNoteIndex?: number
 }
 
 /** Service exposed on `ctx.freehand` for sibling FreeHand plugins and tests. */
@@ -213,6 +217,13 @@ export interface FreeHandService {
   transcriptPathFor(sessionId?: SessionId): string
   /** Allocate the next output log file path (`log/outputs/tNNN_cK.txt`) for a session. */
   nextOutputPath(sessionId: SessionId): string
+  /**
+   * Append a harness note to a session's editable transcript.
+   * Order-independent around `step/end`: if `stepEndSeq` matches the `step/end`
+   * already flushed by `freehand-context`, merges into that step's harness note
+   * and re-saves `transcript.json` immediately; otherwise queues for the next flush.
+   */
+  addNote(sessionId: SessionId, text: string, options?: { stepEndSeq?: number }): void
   /** Append a structured JSONL entry to the session's `log/journal.jsonl`. */
   journal(state: FreeHandSessionState, kind: string, fields?: Record<string, unknown>): void
   /** Format the FreeHand status line for a session's current counters. */

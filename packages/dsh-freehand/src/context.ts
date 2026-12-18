@@ -12,7 +12,7 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmFailure, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { accountTokenUsage, formatFreeHandStatusLine } from './meter.ts'
+import { formatFreeHandStatusLine } from './meter.ts'
 import {
   dshMessageToTranscriptItem,
   estimateItemTokens,
@@ -196,6 +196,7 @@ export class FreeHandContextService extends Service implements FreeHandService {
       turnCallIndex: 0,
       meta,
       lastProcessedSeq: -1,
+      lastStepEndSeq: -1,
     }
 
     this.states.set(sessionId, state)
@@ -248,13 +249,40 @@ export class FreeHandContextService extends Service implements FreeHandService {
     writeJsonAtomic(state.metaPath, state.meta)
   }
 
+  /**
+   * Append a harness note to a session's editable transcript.
+   * Safe regardless of whether the caller runs before or after `freehand-context`'s
+   * `step/end` listener.
+   */
+  addNote(sessionId: SessionId, text: string, options: { stepEndSeq?: number } = {}): void {
+    const state = this.ensureSession(sessionId)
+    state.overrideActive = true
+
+    if (options.stepEndSeq !== undefined && state.lastStepEndSeq === options.stepEndSeq) {
+      const idx = state.lastStepEndNoteIndex
+      const existing = idx !== undefined ? state.items[idx] : undefined
+      if (existing && existing.role === 'user' && typeof existing.content === 'string') {
+        existing.content = `${existing.content}\n${text}`
+      } else {
+        state.items.push({ role: 'user', content: text })
+        state.lastStepEndNoteIndex = state.items.length - 1
+      }
+      this.saveTranscript(state, { good: !state.editedPending })
+      this.saveMeta(state)
+      return
+    }
+
+    state.notes.push(text)
+  }
+
   /** Flush queued harness notes as a user note item in `state.items`. */
-  flushNotes(state: FreeHandSessionState): void {
-    if (state.notes.length === 0) return
+  flushNotes(state: FreeHandSessionState): number | undefined {
+    if (state.notes.length === 0) return undefined
     const text = state.notes.join('\n')
     state.notes = []
     state.items.push({ role: 'user', content: text })
     state.overrideActive = true
+    return state.items.length - 1
   }
 
   /**
@@ -389,9 +417,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
         const msg = event.data.message
         state.meta.provider = msg.source.provider
         state.meta.model = msg.source.model
-        if (event.data.usage) {
-          accountTokenUsage(state.meta, event.data.usage, msg.source.model, this.config.pricingPerToken)
-        }
         const item = dshMessageToTranscriptItem(msg, imgMap)
         if (item) {
           state.items.push(item)
@@ -420,10 +445,8 @@ export class FreeHandContextService extends Service implements FreeHandService {
       if (event.type === 'step/end') {
         // Detect mid-turn edits made to transcript.json through bash during this step
         this.loadTranscriptIfEdited(state, 'mid-turn')
-        if (this.config.statusLine && state.meta.turn > 0) {
-          state.notes.push(this.formatStatusLine(state))
-        }
-        this.flushNotes(state)
+        state.lastStepEndSeq = event.seq
+        state.lastStepEndNoteIndex = this.flushNotes(state)
         this.saveTranscript(state, { good: !state.editedPending })
         this.saveMeta(state)
       }

@@ -12,6 +12,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import * as freehandBash from './bash.ts'
 import FreeHandContextService from './context.ts'
+import * as freehandMeter from './meter.ts'
 import * as freehandPrompt from './prompt.ts'
 import { FreeHandConfigSchema, type FreeHandConfig } from './types.ts'
 
@@ -42,6 +43,7 @@ export const Config = FreeHandConfigSchema
 
 export function apply(ctx: Context, config: FreeHandConfig = {}): void {
   ctx.plugin(FreeHandContextService, config)
+  ctx.plugin(freehandMeter, config)
   ctx.plugin(freehandPrompt, config)
   ctx.plugin(freehandBash, config)
 }
