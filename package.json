@@ -1,0 +1,22 @@
+{
+  "name": "dsh-ai-scientist",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal DeepSeek Harness (dsh) setup and FreeHand plugin implementation",
+  "scripts": {
+    "build": "pnpm -r --if-present run build",
+    "test": "vitest run",
+    "setup:profiles": "node scripts/setup-profiles.mjs",
+    "dsh": "DSH_HOME=./.dsh pnpm exec dsh",
+    "dsh:minimal": "DSH_HOME=./.dsh pnpm exec dsh --profile minimal"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.3"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

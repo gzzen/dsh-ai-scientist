@@ -1,0 +1,110 @@
+# Standalone minimal DeepSeek Harness (dsh) headless bundle.
+# Composes only the essential agent kernel, DeepSeek + optional pi-ai LLM routes,
+# JSONL session persistence, local bash tool, and the one-shot headless runner.
+# Does not layer over dsh-base (no Web UI, MCP, subagents, goals, skills, or sandbox).
+
+- insert:
+    # ── Core runtime & timing ────────────────────────────────────────────────
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+
+    # ── LLM routing & retries ────────────────────────────────────────────────
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+
+    - id: llm-retry
+      name: '@deepseek-ai/dsh-llm-retry'
+
+    - id: deepseek-auth
+      name: '@deepseek-ai/dsh-deepseek-auth'
+
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+      config:
+        apiKeyEnv: DEEPSEEK_API_KEY
+
+    # Optional multi-provider support (OpenAI, Anthropic, Gemini, etc.); dormant
+    # until provider profiles are configured.
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+
+    # ── Session storage & projections ────────────────────────────────────────
+    - id: session
+      name: '@deepseek-ai/dsh-session-store'
+
+    - id: session-projection
+      name: '@deepseek-ai/dsh-session-projection'
+
+    - id: session-persistence-jsonl
+      name: '@deepseek-ai/dsh-session-persistence-jsonl'
+      config:
+        root: !!js dshHomePath('sessions')
+        compression: none
+
+    - id: session-data-persisted
+      name: '@deepseek-ai/dsh-session-data-persisted'
+
+    - id: session-checkpoint-policy
+      name: '@deepseek-ai/dsh-session-checkpoint-policy'
+
+    - id: token-meter
+      name: '@deepseek-ai/dsh-token-meter'
+
+    # ── Prompt, tools & shell execution ──────────────────────────────────────
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+      config:
+        includeHarnessIdentity: false
+        includeRuntimeContext: false
+        personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? 'You are a helpful coding agent.'
+
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+
+    - id: tool-registry-native
+      name: '@deepseek-ai/dsh-tool-registry-native'
+
+    - id: filesystem
+      name: '@deepseek-ai/dsh-fs-local'
+
+    - id: working-directory
+      name: '@deepseek-ai/dsh-working-directory'
+
+    - id: subprocess
+      name: '@deepseek-ai/dsh-subprocess-local'
+
+    - id: bash-local
+      name: '@deepseek-ai/dsh-bash-local'
+
+    - id: shell-env
+      name: '@deepseek-ai/dsh-shell-env'
+
+    - id: tool-bash
+      name: '@deepseek-ai/dsh-tool-bash'
+      config:
+        enableRunInBackground: false
+        promoteOnTimeout: false
+
+    # ── Agent kernel & headless CLI driver ───────────────────────────────────
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+
+    - id: agent-default-model
+      name: '@deepseek-ai/dsh-agent-default-model'
+      config:
+        provider: !!js process.env.DSH_PROVIDER ?? 'deepseek-official'
+        model: !!js process.env.DSH_MODEL ?? 'deepseek-flash'
+
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+
+    - id: headless-startup
+      name: '@deepseek-ai/dsh-headless/startup'
+
+    - id: headless-runner
+      name: '@deepseek-ai/dsh-headless'
+      inject: [headlessStartup]
+      config:
+        task: !!js ctx.headlessStartup.task
+        sessionId: !!js ctx.headlessStartup.sessionId
+        json: !!js ctx.headlessStartup.json
