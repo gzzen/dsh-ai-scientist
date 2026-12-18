@@ -5,3 +5,4 @@ lib/
 .env
 .env.local
 *.tsbuildinfo
+workspace/
