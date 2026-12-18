@@ -33,6 +33,11 @@
       config:
         overflowFallback: true
 
+    - id: freehand-workdir
+      name: '@dsh-ai-scientist/dsh-freehand/workdir'
+      config:
+        subdir: work
+
     - id: freehand-meter
       name: '@dsh-ai-scientist/dsh-freehand/meter'
       config:

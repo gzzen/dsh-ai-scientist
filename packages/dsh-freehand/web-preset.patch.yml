@@ -6,12 +6,25 @@
 - id: hmr
   disabled: true
 
+# Auto-create a default workspace under .dsh/workspaces so Web UI never forces manual folder picking
+- id: workspace-controller
+  config:
+    documentsDirectory: !!js dshHomePath('workspaces')
+
 - id: agent-preset-registry
   disabled: false
   config:
     default: freehand
 
 - insert:
+    # Auto-register .dsh/freehand-sessions as the top workspace in the Web UI sidebar
+    - id: freehand-workspace
+      name: '@dsh-ai-scientist/dsh-freehand/workdir'
+      config:
+        perTask: false
+        registerWorkspace: true
+        workspaceTitle: freehand-sessions
+
     - id: preset-freehand
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -30,6 +43,10 @@
                 name: '@dsh-ai-scientist/dsh-freehand/context'
                 config:
                   overflowFallback: true
+              - id: freehand-workdir
+                name: '@dsh-ai-scientist/dsh-freehand/workdir'
+                config:
+                  subdir: work
               - id: freehand-meter
                 name: '@dsh-ai-scientist/dsh-freehand/meter'
                 config:

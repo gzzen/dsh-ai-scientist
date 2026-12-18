@@ -12,6 +12,7 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmFailure, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import { formatFreeHandStatusLine } from './meter.ts'
 import {
   dshMessageToTranscriptItem,
@@ -485,10 +486,15 @@ export class FreeHandContextService extends Service implements FreeHandService {
         // Preserve system messages from dsh's assembled request, replace conversation history
         // with FreeHand's authoritative editable transcript items.
         const systemMessages = options.messages.filter(m => m.role === 'system')
+        const workingDir = self.ctx.get('workingDirectory' as never) as WorkingDirectoryService | undefined
+        const effectiveCwd = self.config.workdir
+          ?? (workingDir ? workingDir.get(agent.session) : undefined)
+          ?? agent.session.header.cwd
+          ?? process.cwd()
         let bodyMessages: Message[]
         try {
           bodyMessages = await transcriptItemsToDshMessages(state.items, {
-            cwd: self.config.workdir ?? agent.session.header.cwd ?? process.cwd(),
+            cwd: effectiveCwd,
             ...(attachments ? { attachments } : {}),
             ...(imgMap ? { knownImages: imgMap } : {}),
             provider: options.provider,
@@ -499,7 +505,7 @@ export class FreeHandContextService extends Service implements FreeHandService {
           state.notes.push(`[harness] failed to prepare edited transcript (${reason}); using previous transcript.`)
           if (self.revertToLastGood(state, reason)) {
             bodyMessages = await transcriptItemsToDshMessages(state.items, {
-              cwd: self.config.workdir ?? agent.session.header.cwd ?? process.cwd(),
+              cwd: effectiveCwd,
               ...(attachments ? { attachments } : {}),
               ...(imgMap ? { knownImages: imgMap } : {}),
               provider: options.provider,
