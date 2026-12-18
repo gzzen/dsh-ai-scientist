@@ -46,11 +46,14 @@ pnpm run dsh:freehand --patch <(printf -- "- id: freehand-meter\n  disabled: tru
 
 Session artifacts are stored in `.dsh/freehand-sessions/<session-id>/` (`transcript.json`, `.state/meta.json`, `.state/transcript.last_good.json`, `log/journal.jsonl`, `log/outputs/`).
 
-### 3. `freehand-web` (`dsh web` with FreeHand as the default preset)
-Layers [`web-preset.patch.yml`](packages/dsh-freehand/web-preset.patch.yml) over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app` so **FreeHand** appears as the default agent preset in the Web UI (while keeping `standard`/`minimal` selectable).
+### 3. `web` (standalone `dsh web` entry point for all setups)
+Standalone Web UI profile ([profiles/web/cordis.patch.yml](profiles/web/cordis.patch.yml)) over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app` that mounts each local agent setup as a selectable preset:
+- **`FreeHand`** ([packages/dsh-freehand/preset.patch.yml](packages/dsh-freehand/preset.patch.yml)) — default (override via `WEB_DEFAULT_PRESET`)
+- **`Core`** ([packages/dsh-core/preset.patch.yml](packages/dsh-core/preset.patch.yml))
+- Plus the built-in `dsh` presets (`standard`, `minimal`, `cordis`, `ptc`).
 
 ```bash
-pnpm run dsh:freehand-web --no-open
+pnpm run dsh:web --no-open
 ```
 
 ## Testing

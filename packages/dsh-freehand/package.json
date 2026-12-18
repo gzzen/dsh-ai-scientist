@@ -40,7 +40,7 @@
       "default": "./lib/workdir.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./web-preset.patch.yml": "./web-preset.patch.yml",
+    "./preset.patch.yml": "./preset.patch.yml",
     "./package.json": "./package.json"
   },
   "dsh": {

@@ -1,0 +1,24 @@
+# Agent preset for `dsh-core` (mountable into any `dsh web` profile).
+# Minimal coding agent: plain system prompt + standard bash tool, no extra tools or compaction.
+
+- insert:
+    - id: preset-core
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: core
+        name: Core
+        description: Minimal dsh-core agent with a plain coding prompt and standard bash tool.
+        order: 1
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: !!js process.env.DSH_SYSTEM_PROMPT ?? process.env.LLM_SYSTEM_PROMPT ?? 'You are a helpful coding agent.'
+              complete: true
+              includeRuntimeContext: false
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
