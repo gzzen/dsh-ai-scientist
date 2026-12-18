@@ -7,7 +7,7 @@
  * them deterministically without publishing to npm.
  */
 
-import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -86,6 +86,27 @@ const profiles = [
         pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
       },
     ],
+  },
+  {
+    name: 'freehand',
+    bundles: ['@dsh-ai-scientist/dsh-freehand'],
+    localLinks: [
+      {
+        pkgName: '@dsh-ai-scientist/dsh-freehand',
+        pkgDir: join(REPO_ROOT, 'packages', 'dsh-freehand'),
+      },
+    ],
+  },
+  {
+    name: 'freehand-web',
+    bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
+    localLinks: [
+      {
+        pkgName: '@dsh-ai-scientist/dsh-freehand',
+        pkgDir: join(REPO_ROOT, 'packages', 'dsh-freehand'),
+      },
+    ],
+    patchYml: readFileSync(join(REPO_ROOT, 'packages', 'dsh-freehand', 'web-preset.patch.yml'), 'utf8'),
   },
 ]
 

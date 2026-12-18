@@ -9,12 +9,15 @@
     "test": "vitest run",
     "setup:profiles": "node scripts/setup-profiles.mjs",
     "dsh": "node scripts/dsh.mjs",
-    "dsh:core": "node scripts/dsh.mjs --profile core"
+    "dsh:core": "node scripts/dsh.mjs --profile core",
+    "dsh:freehand": "node scripts/dsh.mjs --profile freehand",
+    "dsh:freehand-web": "node scripts/dsh.mjs --profile freehand-web"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.3.0-rc.3"
   },
   "devDependencies": {
+    "@types/node": "^22.15.0",
     "tsx": "^4.19.2",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"

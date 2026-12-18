@@ -1,0 +1,80 @@
+{
+  "name": "@dsh-ai-scientist/dsh-freehand",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "FreeHand (arXiv:2612.02442) implemented as composable DeepSeek Harness (dsh) Cordis plugins",
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./prompt": {
+      "types": "./lib/prompt.d.ts",
+      "default": "./lib/prompt.js"
+    },
+    "./bash": {
+      "types": "./lib/bash.d.ts",
+      "default": "./lib/bash.js"
+    },
+    "./context": {
+      "types": "./lib/context.d.ts",
+      "default": "./lib/context.js"
+    },
+    "./meter": {
+      "types": "./lib/meter.d.ts",
+      "default": "./lib/meter.js"
+    },
+    "./transcript": {
+      "types": "./lib/transcript.d.ts",
+      "default": "./lib/transcript.js"
+    },
+    "./types": {
+      "types": "./lib/types.d.ts",
+      "default": "./lib/types.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./web-preset.patch.yml": "./web-preset.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/cordis-plugin-timer": "~1.3.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-agent-default-model": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-attachment-local": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-deepseek-auth": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-fs-local": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-headless": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm-deepseek-api-key": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm-retry": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-checkpoint-policy": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-token-meter": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-working-directory": "0.3.0-rc.3",
+    "@deepseek-ai/schemastery": "~3.20.1"
+  }
+}

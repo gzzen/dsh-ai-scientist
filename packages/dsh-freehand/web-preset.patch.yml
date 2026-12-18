@@ -1,0 +1,32 @@
+# Agent preset patch for `dsh web` (applied over @deepseek-ai/dsh-base + @deepseek-ai/dsh-web-app).
+# Registers FreeHand as the default Web UI agent preset while keeping shipped presets selectable.
+
+- id: agent-preset-registry
+  disabled: false
+  config:
+    default: freehand
+
+- insert:
+    - id: preset-freehand
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: freehand
+        name: FreeHand
+        description: Minimal ~200-word prompt, single bash tool, self-managed transcript.json, and turn meter.
+        order: 0
+        plugins:
+          - id: freehand-scope
+            name: cordis:group
+            group: true
+            isolate:
+              freehand: true
+            config:
+              - id: freehand-plugin
+                name: '@dsh-ai-scientist/dsh-freehand'
+                config:
+                  bashTimeoutS: !!js Number(process.env.FREEHAND_BASH_TIMEOUT_S ?? 120)
+                  toolOutputMaxChars: !!js Number(process.env.FREEHAND_TOOL_OUTPUT_MAX_CHARS ?? 40000)
+                  requireDescription: true
+                  statusLine: true
+                  autoCompact: false
+                  overflowFallback: true
