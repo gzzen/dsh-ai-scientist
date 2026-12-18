@@ -11,7 +11,7 @@
     "dsh": "node scripts/dsh.mjs",
     "dsh:core": "node scripts/dsh.mjs --profile core",
     "dsh:freehand": "node scripts/dsh.mjs --profile freehand",
-    "dsh:freehand-web": "node scripts/dsh.mjs --profile freehand-web"
+    "dsh:web": "node scripts/dsh.mjs --profile web"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.3.0-rc.3"

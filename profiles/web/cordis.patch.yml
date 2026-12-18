@@ -1,0 +1,27 @@
+# Standalone `dsh web` host-plane configuration for this repository.
+# Agent setups (`core`, `freehand`, future `ai-scientist`, ...) are mounted
+# alongside this file as independent `@deepseek-ai/dsh-agent-preset` fragments.
+
+# Avoid chokidar EMFILE when watching symlinked local workspace bundles in .dsh/profiles/web
+- id: hmr
+  disabled: true
+
+# Auto-create a default workspace under .dsh/workspaces on fresh setups
+- id: workspace-controller
+  config:
+    documentsDirectory: !!js dshHomePath('workspaces')
+
+# Select the default Web UI agent preset (override with WEB_DEFAULT_PRESET in .env or shell)
+- id: agent-preset-registry
+  disabled: false
+  config:
+    default: !!js process.env.WEB_DEFAULT_PRESET ?? 'freehand'
+
+- insert:
+    # Auto-register .dsh/freehand-sessions at the top of the Web UI sidebar
+    - id: freehand-workspace
+      name: '@dsh-ai-scientist/dsh-freehand/workdir'
+      config:
+        perTask: false
+        registerWorkspace: true
+        workspaceTitle: freehand-sessions

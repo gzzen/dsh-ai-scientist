@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterSchemaSpec, TerminalCallView, ToolResult, ToolResultView } from '@deepseek-ai/dsh-tools'
+import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import {
   FreeHandConfigSchema,
   resolveFreeHandConfig,
@@ -326,7 +327,9 @@ export function apply(ctx: Context, config: FreeHandConfig = {}): void {
       const sessionId = exec.agent?.session.id
       const sessionState = freehand && sessionId ? freehand.ensureSession(sessionId) : undefined
 
+      const workingDir = ctx.get('workingDirectory' as never) as WorkingDirectoryService | undefined
       const cwd = resolved.workdir
+        ?? (exec.agent && workingDir ? workingDir.get(exec.agent.session) : undefined)
         ?? exec.agent?.session.header.cwd
         ?? process.cwd()
 

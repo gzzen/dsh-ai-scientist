@@ -76,6 +76,12 @@ function setupProfile({ name, bundles, localLinks = [], patchYml }) {
   console.log(`Configured profile "${name}" at ${dir}`)
 }
 
+const webPatchYml = [
+  readFileSync(join(REPO_ROOT, 'profiles', 'web', 'cordis.patch.yml'), 'utf8').trimEnd(),
+  readFileSync(join(REPO_ROOT, 'packages', 'dsh-core', 'preset.patch.yml'), 'utf8').trimEnd(),
+  readFileSync(join(REPO_ROOT, 'packages', 'dsh-freehand', 'preset.patch.yml'), 'utf8').trimEnd(),
+].join('\n\n') + '\n'
+
 const profiles = [
   {
     name: 'core',
@@ -102,17 +108,24 @@ const profiles = [
     ],
   },
   {
-    name: 'freehand-web',
+    name: 'web',
     bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
     localLinks: [
+      {
+        pkgName: '@dsh-ai-scientist/dsh-core',
+        pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
+      },
       {
         pkgName: '@dsh-ai-scientist/dsh-freehand',
         pkgDir: join(REPO_ROOT, 'packages', 'dsh-freehand'),
       },
     ],
-    patchYml: readFileSync(join(REPO_ROOT, 'packages', 'dsh-freehand', 'web-preset.patch.yml'), 'utf8'),
+    patchYml: webPatchYml,
   },
 ]
+
+// Remove superseded profile name if present
+rmSync(join(PROFILES_DIR, 'freehand-web'), { recursive: true, force: true })
 
 for (const profile of profiles) {
   setupProfile(profile)

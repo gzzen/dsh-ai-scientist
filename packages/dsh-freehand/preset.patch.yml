@@ -1,15 +1,5 @@
-# Agent preset patch for `dsh web` (applied over @deepseek-ai/dsh-base + @deepseek-ai/dsh-web-app).
-# Registers FreeHand as the default Web UI agent preset with each primitive mounted
-# as its own Cordis row inside an isolated per-session scope.
-
-# Avoid chokidar EMFILE when watching symlinked local workspace bundles in .dsh/profiles/freehand-web
-- id: hmr
-  disabled: true
-
-- id: agent-preset-registry
-  disabled: false
-  config:
-    default: freehand
+# Agent preset for `dsh-freehand` (mountable into any `dsh web` profile).
+# Pure agent-plane preset: mounts all five modular FreeHand rows inside an isolated session scope.
 
 - insert:
     - id: preset-freehand
@@ -17,7 +7,7 @@
       config:
         id: freehand
         name: FreeHand
-        description: Minimal ~200-word prompt, single bash tool, self-managed transcript.json, and turn meter.
+        description: Minimal ~200-word prompt, single bash tool, self-managed transcript.json, per-task workdir, and turn meter.
         order: 0
         plugins:
           - id: freehand-scope
@@ -30,6 +20,10 @@
                 name: '@dsh-ai-scientist/dsh-freehand/context'
                 config:
                   overflowFallback: true
+              - id: freehand-workdir
+                name: '@dsh-ai-scientist/dsh-freehand/workdir'
+                config:
+                  subdir: work
               - id: freehand-meter
                 name: '@dsh-ai-scientist/dsh-freehand/meter'
                 config:
