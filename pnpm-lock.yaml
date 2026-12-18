@@ -22,7 +22,7 @@ importers:
         specifier: ^3.1.1
         version: 3.2.7(@types/node@26.6.12)(tsx@4.23.16)(yaml@2.9.1)
 
-  packages/dsh-minimal:
+  packages/dsh-core:
     dependencies:
       '@deepseek-ai/cordis-plugin-timer':
         specifier: ~1.3.1

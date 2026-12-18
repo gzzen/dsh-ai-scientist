@@ -8,8 +8,8 @@
     "build": "pnpm -r --if-present run build",
     "test": "vitest run",
     "setup:profiles": "node scripts/setup-profiles.mjs",
-    "dsh": "DSH_HOME=./.dsh pnpm exec dsh",
-    "dsh:minimal": "DSH_HOME=./.dsh pnpm exec dsh --profile minimal"
+    "dsh": "node scripts/dsh.mjs",
+    "dsh:core": "node scripts/dsh.mjs --profile core"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.3.0-rc.3"

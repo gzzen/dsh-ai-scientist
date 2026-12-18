@@ -78,12 +78,12 @@ function setupProfile({ name, bundles, localLinks = [], patchYml }) {
 
 const profiles = [
   {
-    name: 'minimal',
-    bundles: ['@dsh-ai-scientist/dsh-minimal'],
+    name: 'core',
+    bundles: ['@dsh-ai-scientist/dsh-core'],
     localLinks: [
       {
-        pkgName: '@dsh-ai-scientist/dsh-minimal',
-        pkgDir: join(REPO_ROOT, 'packages', 'dsh-minimal'),
+        pkgName: '@dsh-ai-scientist/dsh-core',
+        pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
       },
     ],
   },

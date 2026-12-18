@@ -1,9 +1,9 @@
 {
-  "name": "@dsh-ai-scientist/dsh-minimal",
+  "name": "@dsh-ai-scientist/dsh-core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Minimal standalone DeepSeek Harness (dsh) headless bundle without dsh-base bloat",
+  "description": "Minimal standalone DeepSeek Harness (dsh-core) headless bundle without dsh-base bloat",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

@@ -1,4 +1,4 @@
-# Standalone minimal DeepSeek Harness (dsh) headless bundle.
+# Standalone minimal DeepSeek Harness (dsh-core) headless bundle.
 # Composes only the essential agent kernel, DeepSeek + optional pi-ai LLM routes,
 # JSONL session persistence, local bash tool, and the one-shot headless runner.
 # Does not layer over dsh-base (no Web UI, MCP, subagents, goals, skills, or sandbox).
@@ -56,7 +56,7 @@
       config:
         includeHarnessIdentity: false
         includeRuntimeContext: false
-        personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? 'You are a helpful coding agent.'
+        personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? process.env.LLM_SYSTEM_PROMPT ?? 'You are a helpful coding agent.'
 
     - id: tools
       name: '@deepseek-ai/dsh-tools'
@@ -92,8 +92,8 @@
     - id: agent-default-model
       name: '@deepseek-ai/dsh-agent-default-model'
       config:
-        provider: !!js process.env.DSH_PROVIDER ?? 'deepseek-official'
-        model: !!js process.env.DSH_MODEL ?? 'deepseek-flash'
+        provider: !!js process.env.DSH_PROVIDER ?? process.env.LLM_PROVIDER ?? 'deepseek-official'
+        model: !!js process.env.DSH_MODEL ?? process.env.LLM_MODEL ?? 'deepseek-flash'
 
     - id: agent-loop
       name: '@deepseek-ai/dsh-agent-loop'
