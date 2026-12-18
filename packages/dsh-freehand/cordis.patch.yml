@@ -1,108 +1,49 @@
-# Standalone FreeHand (arXiv:2612.02442) headless bundle for DeepSeek Harness (dsh).
-# Minimal dsh kernel + FreeHand's four primitives:
-#   1. ~200-word purely descriptive runtime prompt (no rules/workflows)
-#   2. Single `bash` tool (bash -lc, model-set timeout_s, detached pgid, middle truncation)
-#   3. Self-managed editable `transcript.json` with SHA-256 adoption & last-good rollback
-#   4. Per-step resource meter status line; auto-compaction OFF by default
+# FreeHand (arXiv:2612.02442) bundle overlay on top of @dsh-ai-scientist/dsh-core.
+#
+# Disables dsh-core's default bash stack and mounts each FreeHand primitive as its
+# own Cordis row so any capability can be toggled or swapped via `--patch`:
+#   - freehand-context  (editable transcript.json, SHA-256 adoption, 400 rollback)
+#   - freehand-meter    (disjoint token/cost accounting & [harness] status line)
+#   - freehand-prompt   (~200-word descriptive runtime prompt)
+#   - freehand-bash     (single bash tool with model-set timeout_s & spill files)
+
+- id: tool-bash
+  disabled: true
+
+- id: bash-local
+  disabled: true
+
+- id: shell-env
+  disabled: true
+
+- id: subprocess
+  disabled: true
+
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
 
 - insert:
-    # ── Core runtime & timing ────────────────────────────────────────────────
-    - id: timer
-      name: '@deepseek-ai/cordis-plugin-timer'
-
-    # ── LLM routing & retries ────────────────────────────────────────────────
-    - id: llm
-      name: '@deepseek-ai/dsh-llm'
-
-    - id: llm-retry
-      name: '@deepseek-ai/dsh-llm-retry'
-
-    - id: deepseek-auth
-      name: '@deepseek-ai/dsh-deepseek-auth'
-
-    - id: llm-deepseek
-      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
-      config:
-        apiKeyEnv: DEEPSEEK_API_KEY
-
-    # Optional multi-provider support (OpenAI, Anthropic, Gemini, etc.)
-    - id: llm-pi-ai
-      name: '@deepseek-ai/dsh-llm-pi-ai'
-
-    # ── Session storage, attachments & projections ───────────────────────────
-    - id: session
-      name: '@deepseek-ai/dsh-session-store'
-
-    - id: session-projection
-      name: '@deepseek-ai/dsh-session-projection'
-
-    - id: session-persistence-jsonl
-      name: '@deepseek-ai/dsh-session-persistence-jsonl'
-      config:
-        root: !!js dshHomePath('sessions')
-        compression: none
-
-    - id: session-data-persisted
-      name: '@deepseek-ai/dsh-session-data-persisted'
-
-    - id: session-checkpoint-policy
-      name: '@deepseek-ai/dsh-session-checkpoint-policy'
-
-    - id: filesystem
-      name: '@deepseek-ai/dsh-fs-local'
-
     - id: attachment-local
       name: '@deepseek-ai/dsh-attachment-local'
 
-    - id: working-directory
-      name: '@deepseek-ai/dsh-working-directory'
-
-    - id: token-meter
-      name: '@deepseek-ai/dsh-token-meter'
-
-    # ── Prompt, tools & FreeHand ─────────────────────────────────────────────
-    - id: system-prompt
-      name: '@deepseek-ai/dsh-system-prompt'
+    - id: freehand-context
+      name: '@dsh-ai-scientist/dsh-freehand/context'
       config:
-        includeHarnessIdentity: false
-        includeRuntimeContext: false
+        overflowFallback: true
 
-    - id: tools
-      name: '@deepseek-ai/dsh-tools'
-
-    - id: tool-registry-native
-      name: '@deepseek-ai/dsh-tool-registry-native'
-
-    - id: agent
-      name: '@deepseek-ai/dsh-agent'
-
-    - id: agent-default-model
-      name: '@deepseek-ai/dsh-agent-default-model'
+    - id: freehand-meter
+      name: '@dsh-ai-scientist/dsh-freehand/meter'
       config:
-        provider: !!js process.env.DSH_PROVIDER ?? process.env.LLM_PROVIDER ?? 'deepseek-official'
-        model: !!js process.env.DSH_MODEL ?? process.env.LLM_MODEL ?? 'deepseek-flash'
+        statusLine: true
 
-    - id: agent-loop
-      name: '@deepseek-ai/dsh-agent-loop'
+    - id: freehand-prompt
+      name: '@dsh-ai-scientist/dsh-freehand/prompt'
 
-    - id: freehand
-      name: '@dsh-ai-scientist/dsh-freehand'
+    - id: freehand-bash
+      name: '@dsh-ai-scientist/dsh-freehand/bash'
       config:
         bashTimeoutS: !!js Number(process.env.FREEHAND_BASH_TIMEOUT_S ?? 120)
         toolOutputMaxChars: !!js Number(process.env.FREEHAND_TOOL_OUTPUT_MAX_CHARS ?? 40000)
         requireDescription: false
-        statusLine: true
-        autoCompact: false
-        overflowFallback: true
-
-    # ── Headless CLI driver ──────────────────────────────────────────────────
-    - id: headless-startup
-      name: '@deepseek-ai/dsh-headless/startup'
-
-    - id: headless-runner
-      name: '@deepseek-ai/dsh-headless'
-      inject: [headlessStartup]
-      config:
-        task: !!js ctx.headlessStartup.task
-        sessionId: !!js ctx.headlessStartup.sessionId
-        json: !!js ctx.headlessStartup.json

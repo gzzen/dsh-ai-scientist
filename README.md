@@ -29,16 +29,19 @@ pnpm run dsh --profile core --dump-config
 pnpm run dsh:core "Reply with OK and nothing else."
 ```
 
-### 2. `freehand` (standalone FreeHand headless profile)
-Minimal `dsh` kernel + [`@dsh-ai-scientist/dsh-freehand`](packages/dsh-freehand/cordis.patch.yml):
-- **~200-word descriptive runtime prompt** (`freehand-prompt`) with zero behavioral rules.
-- **Single `bash` tool** (`freehand-bash`): `bash -lc` in a detached process group, model-chosen `timeout_s` (`1..86400`), `nohup ... &` detached jobs, spill files under `<session>/log/outputs/`, middle-truncation (40k chars).
-- **Self-managed editable `transcript.json`** (`freehand-context`): atomic sync after every step, SHA-256 edit adoption (`llm/stream` projection), image part loading (`{"type":"image","path":"..."}`), and automatic rollback to `.state/transcript.last_good.json` + retry if the API rejects an edit.
-- **Turn meter** (`freehand-meter`): appends `[harness] turn N | context X / W tokens | total in I (cached C) out O | $C.CC | M.M min elapsed` after each step. Auto-compaction is OFF by default, with optional last-resort overflow fallback.
+### 2. `freehand` (`dsh-core` + modular FreeHand plugins)
+Layers [`@dsh-ai-scientist/dsh-freehand`](packages/dsh-freehand/cordis.patch.yml) directly over `@dsh-ai-scientist/dsh-core` as four independent Cordis rows (any row can be toggled or swapped via `--patch`):
+- **`freehand-context`** (`@dsh-ai-scientist/dsh-freehand/context`): atomic `transcript.json` sync, SHA-256 edit adoption (`llm/stream` projection), image part loading (`{"type":"image","path":"..."}`), automatic rollback to `.state/transcript.last_good.json` + retry on API 400 rejection, and optional last-resort overflow fallback.
+- **`freehand-meter`** (`@dsh-ai-scientist/dsh-freehand/meter`): disjoint token/cost accounting + `[harness] turn N | context X / W tokens | total in I (cached C) out O | $C.CC | M.M min elapsed` status line (also runs standalone on `dsh-core` without `freehand-context`).
+- **`freehand-prompt`** (`@dsh-ai-scientist/dsh-freehand/prompt`): ~200-word purely descriptive runtime prompt with zero behavioral rules.
+- **`freehand-bash`** (`@dsh-ai-scientist/dsh-freehand/bash`): single `bash` tool (`bash -lc` in a detached process group, model-chosen `timeout_s`, `nohup ... &` detached jobs, spill files under `<session>/log/outputs/`, middle-truncation).
 
 ```bash
 pnpm run dsh --profile freehand --dump-config
 pnpm run dsh:freehand "Inspect this repo and summarize its structure."
+
+# Example ablation: run FreeHand with the turn meter disabled via --patch
+pnpm run dsh:freehand --patch <(printf -- "- id: freehand-meter\n  disabled: true\n") "List files."
 ```
 
 Session artifacts are stored in `.dsh/freehand-sessions/<session-id>/` (`transcript.json`, `.state/meta.json`, `.state/transcript.last_good.json`, `log/journal.jsonl`, `log/outputs/`).

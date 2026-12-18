@@ -89,8 +89,12 @@ const profiles = [
   },
   {
     name: 'freehand',
-    bundles: ['@dsh-ai-scientist/dsh-freehand'],
+    bundles: ['@dsh-ai-scientist/dsh-core', '@dsh-ai-scientist/dsh-freehand'],
     localLinks: [
+      {
+        pkgName: '@dsh-ai-scientist/dsh-core',
+        pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
+      },
       {
         pkgName: '@dsh-ai-scientist/dsh-freehand',
         pkgDir: join(REPO_ROOT, 'packages', 'dsh-freehand'),
