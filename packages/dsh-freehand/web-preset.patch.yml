@@ -2,6 +2,10 @@
 # Registers FreeHand as the default Web UI agent preset with each primitive mounted
 # as its own Cordis row inside an isolated per-session scope.
 
+# Avoid chokidar EMFILE when watching symlinked local workspace bundles in .dsh/profiles/freehand-web
+- id: hmr
+  disabled: true
+
 - id: agent-preset-registry
   disabled: false
   config:
