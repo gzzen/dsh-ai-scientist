@@ -12,8 +12,9 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmFailure, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-shell-env'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
-import { formatFreeHandStatusLine } from './meter.ts'
 import {
   dshMessageToTranscriptItem,
   estimateItemTokens,
@@ -110,9 +111,8 @@ export class FreeHandContextService extends Service implements FreeHandService {
     const dir = resolveSessionDir(this.config.sessionRoot, String(sessionId))
     const stateDir = join(dir, '.state')
     const logDir = join(dir, 'log')
-    const outDir = join(logDir, 'outputs')
     mkdirSync(stateDir, { recursive: true })
-    mkdirSync(outDir, { recursive: true })
+    mkdirSync(logDir, { recursive: true })
 
     const transcriptPath = join(dir, 'transcript.json')
     const lastGoodPath = join(stateDir, 'transcript.last_good.json')
@@ -122,8 +122,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
     let meta: FreeHandSessionMeta = {
       sessionId: String(sessionId),
       turn: 0,
-      bashCalls: 0,
-      toolCalls: 0,
       inputTokens: 0,
       cachedTokens: 0,
       cacheWriteTokens: 0,
@@ -182,7 +180,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
       dir,
       stateDir,
       logDir,
-      outDir,
       transcriptPath,
       lastGoodPath,
       metaPath,
@@ -194,7 +191,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
       editedPending,
       overrideActive,
       notes: [],
-      turnCallIndex: 0,
       meta,
       lastProcessedSeq: -1,
       lastStepEndSeq: -1,
@@ -203,14 +199,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
     this.states.set(sessionId, state)
     this.knownImages.set(sessionId, new Map())
     return state
-  }
-
-  nextOutputPath(sessionId: SessionId): string {
-    const state = this.ensureSession(sessionId)
-    state.turnCallIndex += 1
-    const turnNum = Math.max(1, state.meta.turn)
-    const turnStr = String(turnNum).padStart(3, '0')
-    return join(state.outDir, `t${turnStr}_c${state.turnCallIndex}.txt`)
   }
 
   journal(state: FreeHandSessionState, kind: string, fields: Record<string, unknown> = {}): void {
@@ -222,12 +210,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
       ...fields,
     }
     appendFileSync(state.journalPath, JSON.stringify(entry) + '\n', 'utf8')
-  }
-
-  formatStatusLine(state: FreeHandSessionState): string {
-    return formatFreeHandStatusLine(state.meta, {
-      ...(this.config.contextWindow !== undefined ? { contextWindowOverride: this.config.contextWindow } : {}),
-    })
   }
 
   /** Persist `transcript.json` atomically; snapshot `.state/transcript.last_good.json` when `good` is true. */
@@ -371,6 +353,34 @@ export class FreeHandContextService extends Service implements FreeHandService {
   }
 
   private registerHooks(): void {
+    // 0. Expose {{transcript_path}} to built-in dsh-system-prompt / dsh-persona
+    this.ctx.inject(['systemPrompt'], (spCtx) => {
+      spCtx.systemPrompt.variable('transcript_path', assembleCtx =>
+        this.transcriptPathFor(assembleCtx.session?.id),
+      )
+    })
+
+    // Expose $DSH_FREEHAND_SESSION and $DSH_TRANSCRIPT_PATH to built-in dsh-tool-bash
+    this.ctx.inject(['shellEnv'], (envCtx) => {
+      if (envCtx.shellEnv.list().some(v => v.key === 'DSH_TRANSCRIPT_PATH')) return
+      envCtx.shellEnv.register({
+        name: 'freehand-context',
+        variables: {
+          DSH_FREEHAND_SESSION: { description: 'Current session directory holding transcript.json' },
+          DSH_TRANSCRIPT_PATH: { description: 'Path to the editable transcript.json for this session' },
+        },
+        resolve: (execution) => {
+          const sid = execution.agent?.session.id
+          const state = sid ? this.states.get(sid) : undefined
+          if (!state) return {}
+          return {
+            DSH_FREEHAND_SESSION: state.dir,
+            DSH_TRANSCRIPT_PATH: state.transcriptPath,
+          }
+        },
+      })
+    })
+
     // 1. Initialize FreeHand session directory on agent creation
     this.ctx.on('agent/created', ({ agent }) => {
       const state = this.ensureSession(agent.session.id)
@@ -414,7 +424,6 @@ export class FreeHandContextService extends Service implements FreeHandService {
 
       if (event.type === 'assistant/message') {
         state.meta.turn += 1
-        state.turnCallIndex = 0
         const msg = event.data.message
         state.meta.provider = msg.source.provider
         state.meta.model = msg.source.model

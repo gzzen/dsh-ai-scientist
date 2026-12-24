@@ -5,7 +5,6 @@
 import { join, resolve } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import type { Message } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 
 /** Per-token USD pricing rates for a model. */
@@ -24,18 +23,10 @@ export interface ModelPricing {
 export interface FreeHandConfig {
   /** Root directory under which per-session FreeHand folders live. */
   sessionRoot?: string
-  /** Working directory for bash commands (defaults to session cwd or process.cwd()). */
+  /** Optional base directory override for resolving relative image paths in `transcript.json`. */
   workdir?: string
-  /** Default bash command timeout in seconds (1..86400, default 120). */
-  bashTimeoutS?: number
-  /** Maximum characters kept in bash tool output before middle-truncation (default 40000). */
-  toolOutputMaxChars?: number
-  /** Require a human-readable `description` argument on bash calls (default false; true for Web UI). */
-  requireDescription?: boolean
   /** Append the FreeHand turn/context/token/cost/elapsed status line after each step (default true). */
   statusLine?: boolean
-  /** Automatic threshold compaction — OFF by default per FreeHand. */
-  autoCompact?: boolean
   /** Last-resort emergency trim only if API reports CONTEXT_WINDOW_EXCEEDED (default true). */
   overflowFallback?: boolean
   /** Optional context window override (in tokens) when the adapter does not advertise one. */
@@ -54,11 +45,7 @@ const modelPricingSchema: z<ModelPricing> = z.object({
 export const FreeHandConfigSchema: z<FreeHandConfig> = z.object({
   sessionRoot: z.string(),
   workdir: z.string(),
-  bashTimeoutS: z.number().step(1).min(1).max(86400).default(120),
-  toolOutputMaxChars: z.number().step(1).min(256).default(40000),
-  requireDescription: z.boolean().default(false),
   statusLine: z.boolean().default(true),
-  autoCompact: z.boolean().default(false),
   overflowFallback: z.boolean().default(true),
   contextWindow: z.number().step(1).min(1),
   pricingPerToken: z.dict(modelPricingSchema),
@@ -68,11 +55,7 @@ export const FreeHandConfigSchema: z<FreeHandConfig> = z.object({
 export interface ResolvedFreeHandConfig {
   readonly sessionRoot: string
   readonly workdir?: string
-  readonly bashTimeoutS: number
-  readonly toolOutputMaxChars: number
-  readonly requireDescription: boolean
   readonly statusLine: boolean
-  readonly autoCompact: boolean
   readonly overflowFallback: boolean
   readonly contextWindow?: number
   readonly pricingPerToken?: Record<string, ModelPricing>
@@ -87,11 +70,7 @@ export function resolveFreeHandConfig(config: FreeHandConfig = {}): ResolvedFree
   return {
     sessionRoot,
     ...(config.workdir !== undefined ? { workdir: resolve(config.workdir) } : {}),
-    bashTimeoutS: config.bashTimeoutS ?? 120,
-    toolOutputMaxChars: config.toolOutputMaxChars ?? 40000,
-    requireDescription: config.requireDescription ?? false,
     statusLine: config.statusLine ?? true,
-    autoCompact: config.autoCompact ?? false,
     overflowFallback: config.overflowFallback ?? true,
     ...(config.contextWindow !== undefined ? { contextWindow: config.contextWindow } : {}),
     ...(config.pricingPerToken !== undefined ? { pricingPerToken: config.pricingPerToken } : {}),
@@ -148,8 +127,6 @@ export interface FreeHandTranscriptFile {
 export interface FreeHandSessionMeta {
   sessionId: string
   turn: number
-  bashCalls: number
-  toolCalls: number
   inputTokens: number
   cachedTokens: number
   cacheWriteTokens: number
@@ -173,7 +150,6 @@ export interface FreeHandSessionState {
   readonly dir: string
   readonly stateDir: string
   readonly logDir: string
-  readonly outDir: string
   readonly transcriptPath: string
   readonly lastGoodPath: string
   readonly metaPath: string
@@ -188,16 +164,12 @@ export interface FreeHandSessionState {
   transcriptSha: string
   /** True after an edit is adopted until an LLM call succeeds with it. */
   editedPending: boolean
-  /** True once the model (or user) has ever edited transcript.json or injected image/harness notes. */
+  /** True once `items` diverges from `dsh`'s raw session log (via edit or harness notes). */
   overrideActive: boolean
   /** Pending harness notes to flush into the transcript before the next call. */
   notes: string[]
-  /** Sequential counter of bash calls within the current turn (for tNNN_cK.txt naming). */
-  turnCallIndex: number
   /** Session counters & cost/timing metadata. */
   meta: FreeHandSessionMeta
-  /** Latest converted dsh Message[] cache when overrideActive is true (populated before llm/stream). */
-  pendingMessages?: Message[]
   /** Last processed dsh Session event sequence number. */
   lastProcessedSeq: number
   /** Seq of the most recent `step/end` handled by freehand-context (for order-independent addNote). */
@@ -206,26 +178,12 @@ export interface FreeHandSessionState {
   lastStepEndNoteIndex?: number
 }
 
-/** Service exposed on `ctx.freehand` for sibling FreeHand plugins and tests. */
+/** Service exposed on `ctx.freehand` for sibling plugins and tests. */
 export interface FreeHandService {
   readonly config: ResolvedFreeHandConfig
-  /** Ensure and return the live state for a session. */
   ensureSession(sessionId: SessionId): FreeHandSessionState
-  /** Return live state if initialized. */
   getSession(sessionId: SessionId): FreeHandSessionState | undefined
-  /** Resolve the transcript.json path for a session (creating no files if absent). */
   transcriptPathFor(sessionId?: SessionId): string
-  /** Allocate the next output log file path (`log/outputs/tNNN_cK.txt`) for a session. */
-  nextOutputPath(sessionId: SessionId): string
-  /**
-   * Append a harness note to a session's editable transcript.
-   * Order-independent around `step/end`: if `stepEndSeq` matches the `step/end`
-   * already flushed by `freehand-context`, merges into that step's harness note
-   * and re-saves `transcript.json` immediately; otherwise queues for the next flush.
-   */
   addNote(sessionId: SessionId, text: string, options?: { stepEndSeq?: number }): void
-  /** Append a structured JSONL entry to the session's `log/journal.jsonl`. */
   journal(state: FreeHandSessionState, kind: string, fields?: Record<string, unknown>): void
-  /** Format the FreeHand status line for a session's current counters. */
-  formatStatusLine(state: FreeHandSessionState): string
 }

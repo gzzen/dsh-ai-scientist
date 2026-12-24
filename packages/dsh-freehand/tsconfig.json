@@ -4,6 +4,7 @@
     "composite": true,
     "rootDir": "src",
     "outDir": "lib",
+    "tsBuildInfoFile": "lib/.tsbuildinfo",
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],

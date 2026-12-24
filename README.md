@@ -1,6 +1,6 @@
 # dsh-ai-scientist
 
-Minimal **DeepSeek Harness (`dsh-core`)** workspace and **FreeHand** ([arXiv:2612.02442](https://arxiv.org/pdf/2612.02442), [microsoft/FreeHand](https://github.com/microsoft/FreeHand)) implementation inside `@deepseek-ai/dsh@0.3.0-rc.3`, using a repo-local `DSH_HOME` (`./.dsh`) and `.env` integration.
+Minimal **DeepSeek Harness (`dsh-core`)** workspace and **FreeHand** ([arXiv:2612.02442](https://arxiv.org/pdf/2612.02442), [microsoft/FreeHand](https://github.com/microsoft/FreeHand)) plugins layered directly on top of `dsh`'s built-in prompt, bash, token-meter, and working-directory components (`@deepseek-ai/dsh@0.3.0-rc.3`), using a repo-local `DSH_HOME` (`./.dsh`) and `.env` integration.
 
 ## Setup
 
@@ -22,33 +22,30 @@ cp .env.example .env   # then set DEEPSEEK_API_KEY (or rely on exported env)
 ## Profiles
 
 ### 1. `dsh-core` (minimal standalone `dsh` baseline)
-Standalone headless `dsh` composition ([packages/dsh-core/cordis.patch.yml](packages/dsh-core/cordis.patch.yml)) without `dsh-base`, Web UI, MCP, subagents, goals, skills, or sandbox.
+Standalone headless `dsh` kernel ([packages/dsh-core/cordis.patch.yml](packages/dsh-core/cordis.patch.yml)) with built-in `dsh-system-prompt`, `dsh-tool-bash` + `dsh-bash-local` + `dsh-shell-env`, `dsh-token-meter`, and `dsh-working-directory` (no `dsh-base`, Web UI, MCP, subagents, goals, skills, or sandbox).
 
 ```bash
 pnpm run dsh --profile core --dump-config
 pnpm run dsh:core "Reply with OK and nothing else."
 ```
 
-### 2. `freehand` (`dsh-core` + modular FreeHand plugins)
-Layers [`@dsh-ai-scientist/dsh-freehand`](packages/dsh-freehand/cordis.patch.yml) directly over `@dsh-ai-scientist/dsh-core` as four independent Cordis rows (any row can be toggled or swapped via `--patch`):
-- **`freehand-context`** (`@dsh-ai-scientist/dsh-freehand/context`): atomic `transcript.json` sync, SHA-256 edit adoption (`llm/stream` projection), image part loading (`{"type":"image","path":"..."}`), automatic rollback to `.state/transcript.last_good.json` + retry on API 400 rejection, and optional last-resort overflow fallback.
-- **`freehand-meter`** (`@dsh-ai-scientist/dsh-freehand/meter`): disjoint token/cost accounting + `[harness] turn N | context X / W tokens | total in I (cached C) out O | $C.CC | M.M min elapsed` status line (also runs standalone on `dsh-core` without `freehand-context`).
-- **`freehand-prompt`** (`@dsh-ai-scientist/dsh-freehand/prompt`): ~200-word purely descriptive runtime prompt with zero behavioral rules.
-- **`freehand-bash`** (`@dsh-ai-scientist/dsh-freehand/bash`): single `bash` tool (`bash -lc` in a detached process group, model-chosen `timeout_s`, `nohup ... &` detached jobs, spill files under `<session>/log/outputs/`, middle-truncation).
+### 2. `freehand` (`dsh-core` + 3 non-built-in FreeHand plugins)
+Reuses `dsh-core`'s built-in prompt (`dsh-system-prompt`), `bash` (`dsh-tool-bash` + `dsh-shell-env`), and `dsh-token-meter`, adding only what `dsh` does not ship out of the box ([packages/dsh-freehand/cordis.patch.yml](packages/dsh-freehand/cordis.patch.yml)):
+- **`freehand-context`** (`@dsh-ai-scientist/dsh-freehand/context`): registers `{{transcript_path}}` and `$DSH_TRANSCRIPT_PATH` / `$DSH_FREEHAND_SESSION`, mirrors editable `transcript.json`, adopts edits via SHA-256 + `llm/stream`, loads image parts, and rolls back to `.state/transcript.last_good.json` on HTTP 400 (plus last-resort overflow trim).
+- **`freehand-workdir`** (`@dsh-ai-scientist/dsh-freehand/workdir`): creates `<sessionDir>/work` per new session and switches built-in `ctx.workingDirectory` into it.
+- **`freehand-meter`** (`@dsh-ai-scientist/dsh-freehand/meter`): adds USD cost + `[harness] turn N | context ...` line on top of built-in `ctx.tokenMeter` (also works standalone on `dsh-core`).
 
 ```bash
 pnpm run dsh --profile freehand --dump-config
 pnpm run dsh:freehand "Inspect this repo and summarize its structure."
 
-# Example ablation: run FreeHand with the turn meter disabled via --patch
+# Example ablation: disable any single row via --patch
 pnpm run dsh:freehand --patch <(printf -- "- id: freehand-meter\n  disabled: true\n") "List files."
 ```
 
-Session artifacts are stored in `.dsh/freehand-sessions/<session-id>/` (`transcript.json`, `.state/meta.json`, `.state/transcript.last_good.json`, `log/journal.jsonl`, `log/outputs/`).
-
 ### 3. `web` (standalone `dsh web` entry point for all setups)
 Standalone Web UI profile ([profiles/web/cordis.patch.yml](profiles/web/cordis.patch.yml)) over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app` that mounts each local agent setup as a selectable preset:
-- **`FreeHand`** ([packages/dsh-freehand/preset.patch.yml](packages/dsh-freehand/preset.patch.yml)) — default (override via `WEB_DEFAULT_PRESET`)
+- **`FreeHand`** ([packages/dsh-freehand/preset.patch.yml](packages/dsh-freehand/preset.patch.yml)) — default (override via `WEB_DEFAULT_PRESET`), using built-in `@deepseek-ai/dsh-persona` + `@deepseek-ai/dsh-tool-bash` plus `freehand-{context,workdir,meter}`.
 - **`Core`** ([packages/dsh-core/preset.patch.yml](packages/dsh-core/preset.patch.yml))
 - Plus the built-in `dsh` presets (`standard`, `minimal`, `cordis`, `ptc`).
 
