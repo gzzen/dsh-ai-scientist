@@ -1,22 +1,15 @@
-/**
- * Slim FreeHand turn status-line plugin built on top of `dsh`'s built-in `ctx.tokenMeter`.
- *
- * `dsh-token-meter` owns context pressure & window; this plugin adds cumulative
- * token/USD cost accounting and injects `[harness] turn N | context ...` via
- * `ctx.freehand.addNote()` (or `agent/pre-step` when running standalone).
- */
-
 import type { Context } from '@deepseek-ai/cordis'
-import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import type { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import type {} from '@deepseek-ai/dsh-token-meter'
+import type {} from './context.ts'
 import {
   FreeHandConfigSchema,
+  createMeterCounters,
   resolveFreeHandConfig,
   type FreeHandConfig,
-  type FreeHandService,
-  type FreeHandSessionMeta,
+  type MeterCounters,
   type ModelPricing,
 } from './types.ts'
 
@@ -27,7 +20,6 @@ const perM = (inp: number, cached: number, write: number, out: number): ModelPri
   output: out / 1e6,
 })
 
-/** Built-in USD-per-token pricing table (overridable via `config.pricingPerToken`). */
 export const DEFAULT_MODEL_PRICING: Readonly<Record<string, ModelPricing>> = {
   'deepseek-chat': perM(0.28, 0.028, 0.28, 0.42),
   'deepseek-reasoner': perM(0.28, 0.028, 0.28, 0.42),
@@ -57,12 +49,8 @@ export function lookupModelPricing(
   return undefined
 }
 
-/** Account one disjoint `dsh` `TokenUsage` record into `meta`. */
 export function accountTokenUsage(
-  meta: Pick<
-    FreeHandSessionMeta,
-    'inputTokens' | 'cachedTokens' | 'cacheWriteTokens' | 'outputTokens' | 'lastContextTokens' | 'costUsd' | 'costKnown' | 'model'
-  >,
+  meta: MeterCounters,
   usage: TokenUsage,
   model?: string,
   overrides?: Record<string, ModelPricing>,
@@ -84,15 +72,14 @@ export function accountTokenUsage(
     meta.costKnown = false
     return
   }
-  meta.costUsd += uncached * rates.input + cachedRead * rates.cachedInput + cacheWrite * (rates.cacheWrite ?? rates.input) + output * rates.output
+  meta.costUsd += uncached * rates.input
+    + cachedRead * rates.cachedInput
+    + cacheWrite * (rates.cacheWrite ?? rates.input)
+    + output * rates.output
 }
 
-/** Format `[harness] turn N | context X / W tokens | total in I (cached C) out O | $C.CC | M.M min elapsed`. */
 export function formatFreeHandStatusLine(
-  meta: Pick<
-    FreeHandSessionMeta,
-    'turn' | 'lastContextTokens' | 'contextWindow' | 'inputTokens' | 'cachedTokens' | 'outputTokens' | 'costUsd' | 'costKnown' | 't0'
-  >,
+  meta: MeterCounters,
   options: { nowMs?: number; contextWindowOverride?: number } = {},
 ): string {
   const elapsedMin = Math.max(0, ((options.nowMs ?? Date.now()) - meta.t0) / 60_000)
@@ -109,106 +96,78 @@ export function formatFreeHandStatusLine(
   )
 }
 
-interface MeterState {
-  turn: number
-  inputTokens: number
-  cachedTokens: number
-  cacheWriteTokens: number
-  outputTokens: number
-  lastContextTokens: number
-  contextWindow?: number
-  costUsd: number
-  costKnown: boolean
-  t0: number
-  model?: string
-  lastSeq: number
-  pendingLine?: string
-}
-
 export const name = 'freehand-meter'
 export const inject = ['agents', 'sessions']
 export const Config = FreeHandConfigSchema
 
 export function apply(ctx: Context, config: FreeHandConfig = {}): void {
   const resolved = resolveFreeHandConfig(config)
-  const states = new Map<SessionId, MeterState>()
-  const getFreeHand = () => ctx.get('freehand' as never) as FreeHandService | undefined
-  const getTokenMeter = () => ctx.get('tokenMeter' as never) as TokenMeter | undefined
-
-  const getOrCreate = (sessionId: SessionId): MeterState => {
-    let s = states.get(sessionId)
-    if (s) return s
-    const fh = getFreeHand()?.getSession(sessionId)?.meta
-    s = {
-      turn: fh?.turn ?? 0,
-      inputTokens: fh?.inputTokens ?? 0,
-      cachedTokens: fh?.cachedTokens ?? 0,
-      cacheWriteTokens: fh?.cacheWriteTokens ?? 0,
-      outputTokens: fh?.outputTokens ?? 0,
-      lastContextTokens: fh?.lastContextTokens ?? 0,
-      ...(resolved.contextWindow ?? fh?.contextWindow ? { contextWindow: resolved.contextWindow ?? fh?.contextWindow } : {}),
-      costUsd: fh?.costUsd ?? 0,
-      costKnown: fh?.costKnown ?? true,
-      t0: fh?.t0 ?? Date.now(),
-      lastSeq: -1,
-    }
-    states.set(sessionId, s)
-    return s
-  }
+  const local = new Map<SessionId, { meta: MeterCounters; pendingLine?: string }>()
+  const lastSeq = new Map<SessionId, number>()
 
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
-    const s = getOrCreate(session.id)
-    if (event.seq <= s.lastSeq) return
-    s.lastSeq = event.seq
+    if (event.seq <= (lastSeq.get(session.id) ?? -1)) return
+    lastSeq.set(session.id, event.seq)
+
+    const freehand = ctx.get('freehand')
+    const getMeta = (): MeterCounters => {
+      if (freehand) return freehand.ensureSession(session.id).meta
+      let entry = local.get(session.id)
+      if (!entry) {
+        entry = { meta: createMeterCounters(resolved.contextWindow) }
+        local.set(session.id, entry)
+      }
+      return entry.meta
+    }
 
     if (event.type === 'assistant/message') {
-      s.turn += 1
-      s.model = event.data.message.source.model
+      const meta = getMeta()
+      // context.ts owns meta.turn when mounted; standalone mode increments it here.
+      if (!freehand) meta.turn += 1
+      meta.model = event.data.message.source.model
       if (event.data.usage) {
-        accountTokenUsage(s, event.data.usage, s.model, resolved.pricingPerToken)
+        accountTokenUsage(meta, event.data.usage, meta.model, resolved.pricingPerToken)
       }
-      // Prefer built-in dsh-token-meter for authoritative context pressure & window when mounted.
-      const pressure = getTokenMeter()?.contextPressure(session)
-      if (pressure?.pressureTokens !== undefined) s.lastContextTokens = pressure.pressureTokens
+      const pressure = ctx.get('tokenMeter')?.contextPressure(session)
+      if (pressure?.pressureTokens !== undefined) meta.lastContextTokens = pressure.pressureTokens
       if (resolved.contextWindow === undefined && pressure?.contextWindow !== undefined) {
-        s.contextWindow = pressure.contextWindow
+        meta.contextWindow = pressure.contextWindow
       }
-      const fhMeta = getFreeHand()?.getSession(session.id)?.meta
-      if (fhMeta) Object.assign(fhMeta, {
-        inputTokens: s.inputTokens,
-        cachedTokens: s.cachedTokens,
-        cacheWriteTokens: s.cacheWriteTokens,
-        outputTokens: s.outputTokens,
-        lastContextTokens: s.lastContextTokens,
-        costUsd: s.costUsd,
-        costKnown: s.costKnown,
-        ...(s.contextWindow !== undefined ? { contextWindow: s.contextWindow } : {}),
-      })
       return
     }
 
-    if (event.type === 'step/end' && resolved.statusLine && s.turn > 0) {
-      const line = formatFreeHandStatusLine(s, {
+    if (event.type === 'step/end' && resolved.statusLine) {
+      const meta = getMeta()
+      if (meta.turn <= 0) return
+      const line = formatFreeHandStatusLine(meta, {
         ...(resolved.contextWindow !== undefined ? { contextWindowOverride: resolved.contextWindow } : {}),
       })
-      const freehand = getFreeHand()
-      if (freehand) freehand.addNote(session.id, line, { stepEndSeq: event.seq })
-      else s.pendingLine = line
+      if (freehand) {
+        freehand.addNote(session.id, line, { stepEndSeq: event.seq })
+      } else {
+        const entry = local.get(session.id)
+        if (entry) entry.pendingLine = line
+      }
     }
   })
 
-  ctx.on('agent/pre-step', async ({ agent }, next): Promise<PreStepDecision> => {
-    const decision = await next()
-    if (decision.kind !== 'enter' || getFreeHand()) return decision
-    const s = states.get(agent.session.id)
-    if (!s?.pendingLine) return decision
-    const text = s.pendingLine
-    s.pendingLine = undefined
-    return {
-      ...decision,
-      messages: [createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), ...decision.messages],
-    }
-  })
+  if (resolved.statusLine) {
+    ctx.on('agent/pre-step', async ({ agent }, next) => {
+      const decision = await next()
+      if (decision.kind !== 'enter' || ctx.get('freehand')) return decision
+      const entry = local.get(agent.session.id)
+      if (!entry?.pendingLine) return decision
+      const text = entry.pendingLine
+      entry.pendingLine = undefined
+      return {
+        ...decision,
+        messages: [createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), ...decision.messages],
+      }
+    })
+  }
 
-  ctx.on('agent/disposed', ({ agent }) => { states.delete(agent.session.id) })
+  ctx.on('agent/disposed', ({ agent }) => {
+    local.delete(agent.session.id)
+    lastSeq.delete(agent.session.id)
+  })
 }

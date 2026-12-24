@@ -390,4 +390,125 @@ json.dump(d, open(p, "w"))
     expect(ctx.workingDirectory.get(handle.agent.session)).toBe(expectedWorkDir)
     expect(existsSync(join(expectedWorkDir, 'artifact.txt'))).toBe(true)
   })
+
+  it('does not hijack auxiliary non-agent-loop llm.stream calls inside an agent initiator scope', async () => {
+    const { ctx, adapter } = await createTestHarness((_options, callIndex) => {
+      if (callIndex === 0) return bashCall('call_aux', 'echo ok')
+      return textReply('DONE')
+    })
+
+    const sessionId = brandString<SessionId>('session-aux-call')
+    const handle = await ctx.agents.create({
+      sessionId,
+      agentOptions: { provider: 'fake', model: 'deepseek-flash' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'MAIN_CONVERSATION_PROMPT' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    // Trigger an auxiliary LLM request (e.g. title generation) inside the agent's initiator scope.
+    await ctx.agents.withInitiator(handle.agent, async () => {
+      for await (const _chunk of ctx.llm.stream({
+        provider: 'fake',
+        model: 'deepseek-flash',
+        messages: [createUserMessage({ content: [{ type: 'text', text: 'AUX_TITLE_PROMPT' }], source: { kind: 'user' } })],
+      })) {
+        // drain
+      }
+    })
+
+    const auxReqText = JSON.stringify(adapter.requests.at(-1)!.messages)
+    expect(auxReqText).toContain('AUX_TITLE_PROMPT')
+    expect(auxReqText).not.toContain('MAIN_CONVERSATION_PROMPT')
+  })
+
+  it('shares shellEnv across concurrent isolated preset scopes and survives first scope disposal', async () => {
+    const { ctx, adapter, sessionRoot } = await createTestHarness((options) => {
+      const text = JSON.stringify(options.messages)
+      if (!text.includes('TRANSCRIPT=')) {
+        return bashCall(`call_${adapter.requests.length}`, 'echo "TRANSCRIPT=$DSH_TRANSCRIPT_PATH"')
+      }
+      return textReply('OK')
+    }, { withContext: false, withMeter: false })
+
+    const mountIsolated = (agentCtx: Context) => {
+      const scope = agentCtx.isolate('freehand')
+      scope.plugin(FreeHandContextService, { sessionRoot })
+    }
+
+    const s1 = brandString<SessionId>('session-iso-1')
+    const s2 = brandString<SessionId>('session-iso-2')
+    const h1 = await ctx.agents.create({
+      sessionId: s1,
+      agentOptions: { provider: 'fake', model: 'deepseek-flash' },
+      setup: mountIsolated,
+    })
+    const h2 = await ctx.agents.create({
+      sessionId: s2,
+      agentOptions: { provider: 'fake', model: 'deepseek-flash' },
+      setup: mountIsolated,
+    })
+    cleanups.push(() => h2.dispose())
+
+    h1.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run1' }], source: { kind: 'user' } }))
+    h2.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run2' }], source: { kind: 'user' } }))
+    await Promise.all([h1.agent.whenIdle(), h2.agent.whenIdle()])
+
+    const allReqs = adapter.requests.map(r => JSON.stringify(r.messages)).join('\n')
+    expect(allReqs).toContain(`TRANSCRIPT=${join(sessionRoot, 'session-iso-1', 'transcript.json')}`)
+    expect(allReqs).toContain(`TRANSCRIPT=${join(sessionRoot, 'session-iso-2', 'transcript.json')}`)
+
+    // Dispose scope 1; scope 2 must keep receiving $DSH_TRANSCRIPT_PATH after handover.
+    await h1.dispose()
+    const beforeCount = adapter.requests.length
+    h2.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run2-after-dispose' }], source: { kind: 'user' } }))
+    await h2.agent.whenIdle()
+
+    // Use a fresh tool call on s2 by checking shellEnv directly on the surviving scope.
+    const env = ctx.shellEnv.collect({ agent: h2.agent } as never)
+    expect(env.DSH_TRANSCRIPT_PATH).toBe(join(sessionRoot, 'session-iso-2', 'transcript.json'))
+    expect(adapter.requests.length).toBeGreaterThan(beforeCount)
+  })
+
+  it('reverts cleanly with one accurate note when an edited transcript references a missing image', async () => {
+    const sessionId = brandString<SessionId>('session-missing-img')
+
+    const { ctx, adapter } = await createTestHarness((_options, callIndex) => {
+      if (callIndex === 0) {
+        return bashCall(
+          'call_bad_img',
+          `python3 -c '
+import json, os
+p = os.environ["DSH_TRANSCRIPT_PATH"]
+d = json.load(open(p))
+d["items"].append({"type": "image", "path": "does-not-exist.png"})
+json.dump(d, open(p, "w"))
+'`,
+        )
+      }
+      return textReply('RECOVERED')
+    })
+
+    const handle = await ctx.agents.create({
+      sessionId,
+      agentOptions: { provider: 'fake', model: 'deepseek-flash' },
+    })
+    cleanups.push(() => handle.dispose())
+
+    handle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'KEEP_THIS_PROMPT' }],
+      source: { kind: 'user' },
+    }))
+    await handle.agent.whenIdle()
+
+    expect(adapter.requests).toHaveLength(2)
+    const req1Text = JSON.stringify(adapter.requests[1]!.messages)
+    expect(req1Text).toContain('KEEP_THIS_PROMPT')
+    expect(req1Text).toContain('failed to prepare edited transcript')
+    expect(req1Text).not.toContain('rejected by the API')
+  })
 })

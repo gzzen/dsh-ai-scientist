@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createAssistantMessage,
@@ -111,5 +112,31 @@ describe('transcript helpers', () => {
     expect(messages).toHaveLength(2)
     expect(messages[0]?.content.some(b => b.type === 'image' && b.attachment.mediaType === 'image/png')).toBe(true)
     expect(messages[1]?.content.some(b => b.type === 'image' && b.attachment.mediaType === 'image/png')).toBe(true)
+  })
+
+  it('preserves file attachment blocks across round-trip conversion', async () => {
+    const fileRef = { attachmentId: AttachmentId('sha256-data-csv'), name: 'data.csv', bytes: 42 }
+    const userMsg = createUserMessage({
+      content: [
+        { type: 'text', text: 'Analyze this' },
+        { type: 'file', attachment: fileRef },
+      ],
+      source: { kind: 'user' },
+    })
+
+    const item = dshMessageToTranscriptItem(userMsg)
+    expect(item).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Analyze this' },
+        { type: 'file', attachment_id: 'sha256-data-csv', name: 'data.csv', bytes: 42 },
+      ],
+    })
+
+    const [restored] = await transcriptItemsToDshMessages([item!])
+    expect(restored?.content).toEqual([
+      { type: 'text', text: 'Analyze this' },
+      { type: 'file', attachment: fileRef },
+    ])
   })
 })
