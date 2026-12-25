@@ -1,19 +1,20 @@
-/**
- * FreeHand editable context manager (`transcript.json` sync, SHA-256 edit adoption,
- * `llm/stream` projection, API-rejection rollback, and optional overflow fallback).
- */
-
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { Service } from '@deepseek-ai/cordis'
-import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, PreStepDecision, RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, LlmFailure, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { dirname, join } from 'node:path'
+import { Context, Service } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-attachment'
+import {
+  CONTEXT_WINDOW_EXCEEDED_CODE,
+  isAgentLoopRequest,
+  type GenerateOptions,
+  type LlmFailure,
+  type Message,
+  type StreamChunk,
+} from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
-import { formatFreeHandStatusLine } from './meter.ts'
+import type {} from '@deepseek-ai/dsh-shell-env'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-working-directory'
 import {
   dshMessageToTranscriptItem,
   estimateItemTokens,
@@ -24,10 +25,10 @@ import {
 } from './transcript.ts'
 import {
   FreeHandConfigSchema,
+  createMeterCounters,
   resolveFreeHandConfig,
   resolveSessionDir,
   type FreeHandConfig,
-  type FreeHandService,
   type FreeHandSessionMeta,
   type FreeHandSessionState,
   type FreeHandTranscriptItem,
@@ -40,53 +41,99 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/**
- * Determine whether an LLM API error indicates a rejected transcript edit
- * (HTTP 400 / invalid request / malformed message or tool pairing).
- */
+// Keyed by root Context because envCtx.shellEnv is a per-scope traced proxy.
+const shellEnvRegistry = new WeakMap<Context, {
+  owners: Map<Context, FreeHandContextService>
+  active?: { ctx: Context; dispose: () => void }
+}>()
+
+function attachShellEnv(envCtx: Context, service: FreeHandContextService): void {
+  const root = envCtx[Context.root]
+  let entry = shellEnvRegistry.get(root)
+  if (!entry) {
+    entry = { owners: new Map() }
+    shellEnvRegistry.set(root, entry)
+  }
+  entry.owners.set(envCtx, service)
+
+  const claim = () => {
+    if (entry.active) return
+    const next = entry.owners.keys().next()
+    if (next.done) return
+    const ownerCtx = next.value
+    if (ownerCtx.shellEnv.list().some(v => v.key === 'DSH_TRANSCRIPT_PATH')) return
+    const dispose = ownerCtx.shellEnv.register({
+      name: 'freehand-context',
+      variables: {
+        DSH_FREEHAND_SESSION: { description: 'Current session directory holding transcript.json' },
+        DSH_TRANSCRIPT_PATH: { description: 'Path to the editable transcript.json for this session' },
+      },
+      resolve: (execution) => {
+        const sid = execution.agent?.session.id
+        if (!sid) return {}
+        for (const svc of entry.owners.values()) {
+          const state = svc.getSession(sid)
+          if (state) {
+            return { DSH_FREEHAND_SESSION: state.dir, DSH_TRANSCRIPT_PATH: state.transcriptPath }
+          }
+        }
+        return {}
+      },
+    })
+    entry.active = { ctx: ownerCtx, dispose }
+  }
+
+  envCtx.effect(() => () => {
+    entry.owners.delete(envCtx)
+    if (entry.active?.ctx === envCtx) {
+      entry.active.dispose()
+      entry.active = undefined
+      claim()
+    }
+  })
+  claim()
+}
+
+function readTranscriptFile(path: string): { items: FreeHandTranscriptItem[]; raw: Buffer } | undefined {
+  if (!existsSync(path)) return undefined
+  try {
+    const raw = readFileSync(path)
+    return { items: parseTranscriptBytes(raw), raw }
+  } catch {
+    return undefined
+  }
+}
+
 export function isTranscriptRejectionFailure(failure: LlmFailure): boolean {
   if (failure.status === 400 || failure.status === 422) return true
   const code = failure.code.toUpperCase()
   if (code.includes('INVALID_REQUEST') || code === 'BAD_REQUEST' || code === 'INVALID_ARGUMENT') return true
   const msg = failure.message.toLowerCase()
-  return msg.includes('invalid') && (msg.includes('message') || msg.includes('tool') || msg.includes('role') || msg.includes('input'))
+  return msg.includes('invalid') && /message|tool|role|input/.test(msg)
 }
 
-/**
- * Last-resort emergency trim when `overflowFallback` is enabled and the API returns
- * `CONTEXT_WINDOW_EXCEEDED`. Keeps the first item (original task) and the most recent
- * balanced tail of items.
- */
 export function emergencyTrimItems(items: readonly FreeHandTranscriptItem[]): FreeHandTranscriptItem[] | null {
   if (items.length <= 4) return null
-  const first = items[0]!
-  // Keep roughly the newest half, starting at a non-tool boundary so tool calls stay paired.
-  let cut = Math.max(1, Math.floor(items.length / 2))
-  while (cut < items.length - 1 && items[cut]?.role === 'tool') {
-    cut += 1
-  }
+  // Start at a non-tool boundary so tool calls stay paired.
+  let cut = Math.floor(items.length / 2)
+  while (cut < items.length - 1 && items[cut]?.role === 'tool') cut += 1
   if (cut >= items.length - 1) return null
-  const kept = items.slice(cut)
-  const dropped = cut - 1
-  const notice: FreeHandTranscriptItem = {
-    role: 'user',
-    content: `[harness] context window exceeded; emergency fallback removed ${dropped} older item(s). You can edit transcript.json directly to manage your context.`,
-  }
-  return [first, notice, ...kept]
+  return [
+    items[0]!,
+    {
+      role: 'user',
+      content: `[harness] context window exceeded; emergency fallback removed ${cut - 1} older item(s). You can edit transcript.json directly to manage your context.`,
+    },
+    ...items.slice(cut),
+  ]
 }
 
-/**
- * Cordis service (`ctx.freehand`) managing per-session FreeHand directories,
- * editable `transcript.json` adoption, turn metering, and `llm/stream` projection.
- */
-export class FreeHandContextService extends Service implements FreeHandService {
+export class FreeHandContextService extends Service {
   static inject = ['agents', 'llm', 'sessions']
   static Config = FreeHandConfigSchema
 
   readonly config: ResolvedFreeHandConfig
   private readonly states = new Map<SessionId, FreeHandSessionState>()
-  private readonly knownImages = new Map<SessionId, Map<string, ImageAttachmentRef>>()
-  private readonly bypassRequests = new WeakSet<GenerateOptions>()
 
   constructor(ctx: Context, config: FreeHandConfig = {}) {
     super(ctx, 'freehand')
@@ -110,9 +157,8 @@ export class FreeHandContextService extends Service implements FreeHandService {
     const dir = resolveSessionDir(this.config.sessionRoot, String(sessionId))
     const stateDir = join(dir, '.state')
     const logDir = join(dir, 'log')
-    const outDir = join(logDir, 'outputs')
     mkdirSync(stateDir, { recursive: true })
-    mkdirSync(outDir, { recursive: true })
+    mkdirSync(logDir, { recursive: true })
 
     const transcriptPath = join(dir, 'transcript.json')
     const lastGoodPath = join(stateDir, 'transcript.last_good.json')
@@ -120,141 +166,51 @@ export class FreeHandContextService extends Service implements FreeHandService {
     const journalPath = join(logDir, 'journal.jsonl')
 
     let meta: FreeHandSessionMeta = {
+      ...createMeterCounters(this.config.contextWindow),
       sessionId: String(sessionId),
-      turn: 0,
-      bashCalls: 0,
-      toolCalls: 0,
-      inputTokens: 0,
-      cachedTokens: 0,
-      cacheWriteTokens: 0,
-      outputTokens: 0,
-      lastContextTokens: 0,
-      ...(this.config.contextWindow !== undefined ? { contextWindow: this.config.contextWindow } : {}),
-      costUsd: 0,
-      costKnown: true,
-      t0: Date.now(),
       elapsedS: 0,
       transcriptSha: '',
       transcriptEdits: 0,
       transcriptEditPending: false,
     }
-
-    let items: FreeHandTranscriptItem[] = []
-    let transcriptSha = ''
-    let savedBytes = 0
-    let editedPending = false
-    let overrideActive = false
-
-    // Resume from existing on-disk state if present
     if (existsSync(metaPath)) {
       try {
-        const diskMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<FreeHandSessionMeta>
-        meta = { ...meta, ...diskMeta }
-        editedPending = Boolean(meta.transcriptEditPending)
+        meta = { ...meta, ...(JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<FreeHandSessionMeta>) }
       } catch {
-        // Ignore corrupt meta.json and reinitialize cleanly
+        // Ignore corrupt meta.json and reinitialize cleanly.
       }
     }
-    if (existsSync(transcriptPath)) {
-      try {
-        const raw = readFileSync(transcriptPath)
-        items = parseTranscriptBytes(raw)
-        transcriptSha = sha256(raw)
-        savedBytes = raw.length
-        overrideActive = items.length > 0
-      } catch {
-        if (existsSync(lastGoodPath)) {
-          try {
-            const raw = readFileSync(lastGoodPath)
-            items = parseTranscriptBytes(raw)
-            transcriptSha = ''
-            savedBytes = raw.length
-            overrideActive = items.length > 0
-          } catch {
-            // Fall back to empty items
-          }
-        }
-      }
-    }
+
+    const loaded = readTranscriptFile(transcriptPath)
+    const fallback = loaded ? undefined : readTranscriptFile(lastGoodPath)
+    const initial = loaded ?? fallback
+    const items = initial?.items ?? []
+    if (loaded) meta.transcriptSha = sha256(loaded.raw)
+    else if (fallback) meta.transcriptSha = ''
 
     const state: FreeHandSessionState = {
       sessionId,
       dir,
-      stateDir,
-      logDir,
-      outDir,
       transcriptPath,
       lastGoodPath,
       metaPath,
       journalPath,
       items,
       savedLen: items.length,
-      savedBytes,
-      transcriptSha,
-      editedPending,
-      overrideActive,
+      savedBytes: initial?.raw.length ?? 0,
+      overrideActive: items.length > 0,
       notes: [],
-      turnCallIndex: 0,
       meta,
+      knownImages: new Map(),
       lastProcessedSeq: -1,
       lastStepEndSeq: -1,
     }
 
     this.states.set(sessionId, state)
-    this.knownImages.set(sessionId, new Map())
     return state
   }
 
-  nextOutputPath(sessionId: SessionId): string {
-    const state = this.ensureSession(sessionId)
-    state.turnCallIndex += 1
-    const turnNum = Math.max(1, state.meta.turn)
-    const turnStr = String(turnNum).padStart(3, '0')
-    return join(state.outDir, `t${turnStr}_c${state.turnCallIndex}.txt`)
-  }
-
-  journal(state: FreeHandSessionState, kind: string, fields: Record<string, unknown> = {}): void {
-    mkdirSync(state.logDir, { recursive: true })
-    const entry = {
-      ts: new Date().toISOString(),
-      turn: state.meta.turn,
-      kind,
-      ...fields,
-    }
-    appendFileSync(state.journalPath, JSON.stringify(entry) + '\n', 'utf8')
-  }
-
-  formatStatusLine(state: FreeHandSessionState): string {
-    return formatFreeHandStatusLine(state.meta, {
-      ...(this.config.contextWindow !== undefined ? { contextWindowOverride: this.config.contextWindow } : {}),
-    })
-  }
-
-  /** Persist `transcript.json` atomically; snapshot `.state/transcript.last_good.json` when `good` is true. */
-  saveTranscript(state: FreeHandSessionState, options: { good?: boolean } = {}): void {
-    const good = options.good ?? true
-    state.meta.transcriptEditPending = state.editedPending
-    const { raw, sha } = writeJsonAtomic(state.transcriptPath, { items: state.items })
-    state.savedBytes = raw.length
-    state.transcriptSha = sha
-    state.savedLen = state.items.length
-    state.meta.transcriptSha = sha
-    if (good && !state.editedPending) {
-      copyFileSync(state.transcriptPath, state.lastGoodPath)
-    }
-  }
-
-  /** Persist `.state/meta.json` atomically. */
-  saveMeta(state: FreeHandSessionState): void {
-    state.meta.elapsedS = Number(((Date.now() - state.meta.t0) / 1000).toFixed(1))
-    writeJsonAtomic(state.metaPath, state.meta)
-  }
-
-  /**
-   * Append a harness note to a session's editable transcript.
-   * Safe regardless of whether the caller runs before or after `freehand-context`'s
-   * `step/end` listener.
-   */
+  /** Append a harness note; safe whether called before or after freehand-context's step/end handler. */
   addNote(sessionId: SessionId, text: string, options: { stepEndSeq?: number } = {}): void {
     const state = this.ensureSession(sessionId)
     state.overrideActive = true
@@ -268,7 +224,7 @@ export class FreeHandContextService extends Service implements FreeHandService {
         state.items.push({ role: 'user', content: text })
         state.lastStepEndNoteIndex = state.items.length - 1
       }
-      this.saveTranscript(state, { good: !state.editedPending })
+      this.saveTranscript(state)
       this.saveMeta(state)
       return
     }
@@ -276,23 +232,39 @@ export class FreeHandContextService extends Service implements FreeHandService {
     state.notes.push(text)
   }
 
-  /** Flush queued harness notes as a user note item in `state.items`. */
-  flushNotes(state: FreeHandSessionState): number | undefined {
+  private journal(state: FreeHandSessionState, kind: string, fields: Record<string, unknown> = {}): void {
+    mkdirSync(dirname(state.journalPath), { recursive: true })
+    appendFileSync(
+      state.journalPath,
+      JSON.stringify({ ts: new Date().toISOString(), turn: state.meta.turn, kind, ...fields }) + '\n',
+      'utf8',
+    )
+  }
+
+  private saveTranscript(state: FreeHandSessionState, snapshotLastGood = true): void {
+    const { raw, sha } = writeJsonAtomic(state.transcriptPath, { items: state.items })
+    state.savedBytes = raw.length
+    state.savedLen = state.items.length
+    state.meta.transcriptSha = sha
+    if (snapshotLastGood && !state.meta.transcriptEditPending) {
+      copyFileSync(state.transcriptPath, state.lastGoodPath)
+    }
+  }
+
+  private saveMeta(state: FreeHandSessionState): void {
+    state.meta.elapsedS = Number(((Date.now() - state.meta.t0) / 1000).toFixed(1))
+    writeJsonAtomic(state.metaPath, state.meta)
+  }
+
+  private flushNotes(state: FreeHandSessionState): number | undefined {
     if (state.notes.length === 0) return undefined
-    const text = state.notes.join('\n')
+    state.items.push({ role: 'user', content: state.notes.join('\n') })
     state.notes = []
-    state.items.push({ role: 'user', content: text })
     state.overrideActive = true
     return state.items.length - 1
   }
 
-  /**
-   * Check whether `transcript.json` was modified on disk since the last save.
-   * Mirrors FreeHand's `load_transcript_if_edited`: preserves items appended
-   * mid-turn (`tail = state.items.slice(state.savedLen)`), records a harness note,
-   * and marks `editedPending = true` until an LLM call accepts the edited context.
-   */
-  loadTranscriptIfEdited(state: FreeHandSessionState, when: 'mid-turn' | 'before-call' = 'before-call'): boolean {
+  private loadTranscriptIfEdited(state: FreeHandSessionState, when: 'mid-turn' | 'before-call'): boolean {
     if (!existsSync(state.transcriptPath)) return false
     let raw: Buffer
     try {
@@ -301,7 +273,7 @@ export class FreeHandContextService extends Service implements FreeHandService {
       return false
     }
     const currentSha = sha256(raw)
-    if (currentSha === state.transcriptSha) return false
+    if (currentSha === state.meta.transcriptSha) return false
 
     const tail = state.items.slice(state.savedLen)
     let editedItems: FreeHandTranscriptItem[]
@@ -312,21 +284,19 @@ export class FreeHandContextService extends Service implements FreeHandService {
       state.notes.push(
         `[harness] transcript.json was edited but could not be loaded (${reason}); the previous transcript is used.`,
       )
-      state.transcriptSha = currentSha
+      state.meta.transcriptSha = currentSha
       state.overrideActive = true
       return false
     }
 
     const beforeLen = state.savedLen
     const oldItems = state.items.slice(0, beforeLen)
-    const tokensBefore = estimateItemTokens(oldItems)
-    const tokensAfter = estimateItemTokens(editedItems)
 
     state.items = [...editedItems, ...tail]
-    state.transcriptSha = currentSha
-    state.editedPending = true
-    state.overrideActive = true
+    state.meta.transcriptSha = currentSha
+    state.meta.transcriptEditPending = true
     state.meta.transcriptEdits += 1
+    state.overrideActive = true
 
     const kept = tail.length > 0
       ? `; the ${tail.length} item(s) of the current turn were appended after them`
@@ -342,36 +312,79 @@ export class FreeHandContextService extends Service implements FreeHandService {
       tail: tail.length,
       bytes_before: state.savedBytes,
       bytes_after: raw.length,
-      tokens_before_est: tokensBefore,
-      tokens_after_est: tokensAfter,
+      tokens_before_est: estimateItemTokens(oldItems),
+      tokens_after_est: estimateItemTokens(editedItems),
     })
     return true
   }
 
-  /** Restore `state.items` from `.state/transcript.last_good.json` after an API rejection. */
-  private revertToLastGood(state: FreeHandSessionState, reason: string): boolean {
-    if (!existsSync(state.lastGoodPath)) return false
+  private revertToLastGood(
+    state: FreeHandSessionState,
+    reason: string,
+    note = `[harness] your edited transcript.json was rejected by the API (${reason}); reverted to the last good transcript.`,
+  ): boolean {
+    const loaded = readTranscriptFile(state.lastGoodPath)
+    if (!loaded) return false
+    state.items = loaded.items
+    state.meta.transcriptEditPending = false
+    state.overrideActive = true
+    state.notes.push(note)
+    this.flushNotes(state)
+    this.saveTranscript(state, false)
+    this.saveMeta(state)
+    this.journal(state, 'transcript_revert', { reason, restored_items: loaded.items.length })
+    return true
+  }
+
+  private async *streamEdited(
+    options: GenerateOptions,
+    agent: Agent,
+    state: FreeHandSessionState,
+    next: () => AsyncIterable<StreamChunk>,
+  ): AsyncIterable<StreamChunk> {
+    this.flushNotes(state)
+    const attachments = this.ctx.get('attachments')
+    const cwd = this.config.workdir
+      ?? this.ctx.get('workingDirectory')?.get(agent.session)
+      ?? agent.session.header.cwd
+      ?? process.cwd()
+    const convert = () => transcriptItemsToDshMessages(state.items, {
+      cwd,
+      attachments,
+      knownImages: state.knownImages,
+      provider: options.provider,
+      model: options.model,
+    })
+
+    let bodyMessages: Message[]
     try {
-      const raw = readFileSync(state.lastGoodPath)
-      const goodItems = parseTranscriptBytes(raw)
-      state.items = goodItems
-      state.editedPending = false
-      state.overrideActive = true
-      state.notes.push(
-        `[harness] your edited transcript.json was rejected by the API (${reason}); reverted to the last good transcript.`,
-      )
-      this.flushNotes(state)
-      this.saveTranscript(state, { good: false })
-      this.saveMeta(state)
-      this.journal(state, 'transcript_revert', { reason, restored_items: goodItems.length })
-      return true
-    } catch {
-      return false
+      bodyMessages = await convert()
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      const note = `[harness] failed to prepare edited transcript (${reason}); reverted to the last good transcript.`
+      if (!this.revertToLastGood(state, reason, note)) {
+        yield* next()
+        return
+      }
+      bodyMessages = await convert()
     }
+
+    const systemMessages = options.messages.filter(m => m.role === 'system')
+    // Re-dispatched options omit the agent-loop marker, so our llm/stream listener passes them straight through.
+    yield* this.ctx.llm.stream({ ...options, messages: [...systemMessages, ...bodyMessages] })
   }
 
   private registerHooks(): void {
-    // 1. Initialize FreeHand session directory on agent creation
+    this.ctx.inject(['systemPrompt'], (spCtx) => {
+      spCtx.systemPrompt.variable('transcript_path', assembleCtx =>
+        this.transcriptPathFor(assembleCtx.session?.id),
+      )
+    })
+
+    this.ctx.inject(['shellEnv'], (envCtx) => {
+      attachShellEnv(envCtx, this)
+    })
+
     this.ctx.on('agent/created', ({ agent }) => {
       const state = this.ensureSession(agent.session.id)
       const sel = agent.model.current()
@@ -383,78 +396,61 @@ export class FreeHandContextService extends Service implements FreeHandService {
       return undefined
     })
 
-    // 2. Mirror committed dsh session events into FreeHand's in-memory transcript & meter
     this.ctx.on('session/event', (session: Session, event: SessionEvent) => {
       const state = this.states.get(session.id)
-      if (!state) return
-      if (event.seq <= state.lastProcessedSeq) return
+      if (!state || event.seq <= state.lastProcessedSeq) return
       state.lastProcessedSeq = event.seq
 
-      const imgMap = this.knownImages.get(session.id)
+      switch (event.type) {
+        case 'request/context':
+          state.meta.provider = event.data.provider
+          state.meta.model = event.data.model
+          if (event.data.contextWindow !== undefined && this.config.contextWindow === undefined) {
+            state.meta.contextWindow = event.data.contextWindow
+          }
+          return
 
-      if (event.type === 'request/context') {
-        state.meta.provider = event.data.provider
-        state.meta.model = event.data.model
-        if (event.data.contextWindow !== undefined && this.config.contextWindow === undefined) {
-          state.meta.contextWindow = event.data.contextWindow
+        case 'user/message': {
+          const item = dshMessageToTranscriptItem(event.data, state.knownImages)
+          if (item) {
+            state.items.push(item)
+            // Write immediately so step-1 bash calls already see the user task in transcript.json.
+            this.saveTranscript(state)
+            this.saveMeta(state)
+          }
+          return
         }
-        return
-      }
 
-      if (event.type === 'user/message') {
-        const item = dshMessageToTranscriptItem(event.data, imgMap)
-        if (item) {
-          state.items.push(item)
-          // Write transcript.json so even step 1 bash calls see the task in transcript.json.
-          this.saveTranscript(state, { good: !state.editedPending })
+        case 'assistant/message': {
+          const msg = event.data.message
+          state.meta.turn += 1
+          state.meta.provider = msg.source.provider
+          state.meta.model = msg.source.model
+          state.meta.transcriptEditPending = false
+          const item = dshMessageToTranscriptItem(msg, state.knownImages)
+          if (item) state.items.push(item)
+          const text = msg.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('')
+          if (text) this.journal(state, 'assistant', { text: text.slice(0, 4000) })
+          return
+        }
+
+        case 'tool/result': {
+          const item = dshMessageToTranscriptItem(event.data.message, state.knownImages)
+          if (item) state.items.push(item)
+          return
+        }
+
+        case 'step/end':
+          this.loadTranscriptIfEdited(state, 'mid-turn')
+          state.lastStepEndSeq = event.seq
+          state.lastStepEndNoteIndex = this.flushNotes(state)
+          this.saveTranscript(state)
           this.saveMeta(state)
-        }
-        return
-      }
-
-      if (event.type === 'assistant/message') {
-        state.meta.turn += 1
-        state.turnCallIndex = 0
-        const msg = event.data.message
-        state.meta.provider = msg.source.provider
-        state.meta.model = msg.source.model
-        const item = dshMessageToTranscriptItem(msg, imgMap)
-        if (item) {
-          state.items.push(item)
-        }
-        const textOnly = msg.content
-          .filter(b => b.type === 'text')
-          .map(b => b.text)
-          .join('')
-        if (textOnly) {
-          this.journal(state, 'assistant', { text: textOnly.slice(0, 4000) })
-        }
-        // An assistant message was accepted by the API: clear pending edit flag and update last_good
-        // when this step finishes (or immediately if no tool calls follow).
-        state.editedPending = false
-        return
-      }
-
-      if (event.type === 'tool/result') {
-        const item = dshMessageToTranscriptItem(event.data.message, imgMap)
-        if (item) {
-          state.items.push(item)
-        }
-        return
-      }
-
-      if (event.type === 'step/end') {
-        // Detect mid-turn edits made to transcript.json through bash during this step
-        this.loadTranscriptIfEdited(state, 'mid-turn')
-        state.lastStepEndSeq = event.seq
-        state.lastStepEndNoteIndex = this.flushNotes(state)
-        this.saveTranscript(state, { good: !state.editedPending })
-        this.saveMeta(state)
+          return
       }
     })
 
-    // 3. Before each step, adopt any out-of-band / between-turn edits to transcript.json
-    this.ctx.on('agent/pre-step', async ({ agent, modelSelection }, next): Promise<PreStepDecision> => {
+    this.ctx.on('agent/pre-step', async ({ agent, modelSelection }, next) => {
       const state = this.ensureSession(agent.session.id)
       state.meta.provider = modelSelection.provider
       state.meta.model = modelSelection.model
@@ -463,88 +459,31 @@ export class FreeHandContextService extends Service implements FreeHandService {
       return next()
     })
 
-    // 4. Project edited FreeHand transcript (+ images + status lines) into outgoing LLM requests
-    this.ctx.on('llm/stream', (options: GenerateOptions, next): AsyncIterable<StreamChunk> => {
-      if (this.bypassRequests.has(options)) {
-        return next()
-      }
-
-      const agent: Agent | undefined = this.ctx.agents.currentInitiator()
+    this.ctx.on('llm/stream', (options, next) => {
+      // Only intercept loop-owned conversation calls; bypasses re-dispatched requests and auxiliary calls (e.g. titles).
+      if (!isAgentLoopRequest(options)) return next()
+      const agent = this.ctx.agents.currentInitiator()
       if (!agent) return next()
-
       const state = this.states.get(agent.session.id)
-      if (!state || (!state.overrideActive && state.notes.length === 0)) {
-        return next()
-      }
-
-      const self = this
-      return (async function* (): AsyncIterable<StreamChunk> {
-        self.flushNotes(state)
-        const attachments = self.ctx.get('attachments' as never) as AttachmentStore | undefined
-        const imgMap = self.knownImages.get(agent.session.id)
-
-        // Preserve system messages from dsh's assembled request, replace conversation history
-        // with FreeHand's authoritative editable transcript items.
-        const systemMessages = options.messages.filter(m => m.role === 'system')
-        const workingDir = self.ctx.get('workingDirectory' as never) as WorkingDirectoryService | undefined
-        const effectiveCwd = self.config.workdir
-          ?? (workingDir ? workingDir.get(agent.session) : undefined)
-          ?? agent.session.header.cwd
-          ?? process.cwd()
-        let bodyMessages: Message[]
-        try {
-          bodyMessages = await transcriptItemsToDshMessages(state.items, {
-            cwd: effectiveCwd,
-            ...(attachments ? { attachments } : {}),
-            ...(imgMap ? { knownImages: imgMap } : {}),
-            provider: options.provider,
-            model: options.model,
-          })
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error)
-          state.notes.push(`[harness] failed to prepare edited transcript (${reason}); using previous transcript.`)
-          if (self.revertToLastGood(state, reason)) {
-            bodyMessages = await transcriptItemsToDshMessages(state.items, {
-              cwd: effectiveCwd,
-              ...(attachments ? { attachments } : {}),
-              ...(imgMap ? { knownImages: imgMap } : {}),
-              provider: options.provider,
-              model: options.model,
-            })
-          } else {
-            yield* next()
-            return
-          }
-        }
-
-        const editedOptions: GenerateOptions = {
-          ...options,
-          messages: [...systemMessages, ...bodyMessages],
-        }
-        self.bypassRequests.add(editedOptions)
-        yield* self.ctx.llm.stream(editedOptions)
-      })()
+      if (!state || (!state.overrideActive && state.notes.length === 0)) return next()
+      return this.streamEdited(options, agent, state, next)
     })
 
-    // 5. Recover automatically if the API rejects an edited transcript, or on last-resort context overflow
-    this.ctx.on('agent/request-error', async ({ agent, failure }, next): Promise<RequestErrorAction> => {
+    this.ctx.on('agent/request-error', async ({ agent, failure }, next) => {
       const state = this.states.get(agent.session.id)
       if (!state) return next()
 
-      if (state.editedPending && isTranscriptRejectionFailure(failure)) {
-        const reverted = this.revertToLastGood(state, failure.message)
-        if (reverted) {
-          return { kind: 'retry' }
-        }
+      if (state.meta.transcriptEditPending && isTranscriptRejectionFailure(failure)) {
+        if (this.revertToLastGood(state, failure.message)) return { kind: 'retry' }
       }
 
       if (this.config.overflowFallback && failure.code === CONTEXT_WINDOW_EXCEEDED_CODE) {
         const trimmed = emergencyTrimItems(state.items)
         if (trimmed) {
           state.items = trimmed
-          state.editedPending = false
+          state.meta.transcriptEditPending = false
           state.overrideActive = true
-          this.saveTranscript(state, { good: true })
+          this.saveTranscript(state)
           this.saveMeta(state)
           this.journal(state, 'overflow_fallback', { items_after: trimmed.length })
           return { kind: 'retry' }
@@ -554,12 +493,10 @@ export class FreeHandContextService extends Service implements FreeHandService {
       return next()
     })
 
-    // 6. Clean up live references on agent disposal (keeping durable files on disk)
     this.ctx.on('agent/disposed', ({ agent }) => {
       const state = this.states.get(agent.session.id)
-      if (state) {
-        this.saveMeta(state)
-      }
+      if (state) this.saveMeta(state)
+      this.states.delete(agent.session.id)
     })
   }
 }

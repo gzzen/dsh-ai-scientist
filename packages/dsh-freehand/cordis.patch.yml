@@ -1,28 +1,24 @@
-# FreeHand (arXiv:2612.02442) bundle overlay on top of @dsh-ai-scientist/dsh-core.
+# FreeHand (arXiv:2612.02442) overlay on top of @dsh-ai-scientist/dsh-core.
 #
-# Disables dsh-core's default bash stack and mounts each FreeHand primitive as its
-# own Cordis row so any capability can be toggled or swapped via `--patch`:
-#   - freehand-context  (editable transcript.json, SHA-256 adoption, 400 rollback)
-#   - freehand-meter    (disjoint token/cost accounting & [harness] status line)
-#   - freehand-prompt   (~200-word descriptive runtime prompt)
-#   - freehand-bash     (single bash tool with model-set timeout_s & spill files)
-
-- id: tool-bash
-  disabled: true
-
-- id: bash-local
-  disabled: true
-
-- id: shell-env
-  disabled: true
-
-- id: subprocess
-  disabled: true
+# Reuses dsh-core's built-in dsh-system-prompt, dsh-tool-bash + dsh-bash-local +
+# dsh-shell-env, dsh-token-meter, and dsh-working-directory. Only adds the three
+# non-built-in FreeHand plugins:
+#   - freehand-context  (editable transcript.json, {{transcript_path}}, 400 rollback)
+#   - freehand-workdir  (per-task <sessionDir>/work directory)
+#   - freehand-meter    (cost tracking & [harness] turn status line over ctx.tokenMeter)
 
 - id: system-prompt
   config:
     includeHarnessIdentity: false
     includeRuntimeContext: false
+    personaPrefix: |-
+      You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
+
+      Tool: bash.
+
+      Your editable context is stored in {{transcript_path}}. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as {"type": "image", "path": "/abs/path/to/image.png"} to {{transcript_path}}; you will see it on the next turn.
+
+      After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.
 
 - insert:
     - id: attachment-local
@@ -42,13 +38,3 @@
       name: '@dsh-ai-scientist/dsh-freehand/meter'
       config:
         statusLine: true
-
-    - id: freehand-prompt
-      name: '@dsh-ai-scientist/dsh-freehand/prompt'
-
-    - id: freehand-bash
-      name: '@dsh-ai-scientist/dsh-freehand/bash'
-      config:
-        bashTimeoutS: !!js Number(process.env.FREEHAND_BASH_TIMEOUT_S ?? 120)
-        toolOutputMaxChars: !!js Number(process.env.FREEHAND_TOOL_OUTPUT_MAX_CHARS ?? 40000)
-        requireDescription: false

@@ -6,8 +6,6 @@ function baseMeta(overrides: Partial<FreeHandSessionMeta> = {}): FreeHandSession
   return {
     sessionId: 'session-test',
     turn: 0,
-    bashCalls: 0,
-    toolCalls: 0,
     inputTokens: 0,
     cachedTokens: 0,
     cacheWriteTokens: 0,
