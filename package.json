@@ -11,6 +11,7 @@
     "dsh": "node scripts/dsh.mjs",
     "dsh:core": "node scripts/dsh.mjs --profile core",
     "dsh:freehand": "node scripts/dsh.mjs --profile freehand",
+    "dsh:cycle": "node scripts/dsh.mjs --profile cycle",
     "dsh:web": "node scripts/dsh.mjs --profile web"
   },
   "dependencies": {

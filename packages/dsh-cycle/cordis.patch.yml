@@ -1,0 +1,10 @@
+- id: headless-startup
+  disabled: true
+- id: headless-runner
+  disabled: true
+- insert:
+    - id: cycle-runner
+      name: '@dsh-ai-scientist/dsh-cycle'
+      config:
+        maxCycles: 3
+        # Set cyclePrompt here or in a profile patch to replace the default guidance.

@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/dsh-freehand" }
+    { "path": "./packages/dsh-freehand" },
+    { "path": "./packages/dsh-cycle" }
   ]
 }

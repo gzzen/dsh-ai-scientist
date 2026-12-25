@@ -45,7 +45,7 @@ function ensureSymlink(target, linkPath) {
   symlinkSync(target, linkPath, 'dir')
 }
 
-function setupProfile({ name, bundles, localLinks = [], patchYml }) {
+function setupProfile({ name, localLinks, bundles = localLinks.map(link => link.pkgName), patchYml }) {
   const dir = join(PROFILES_DIR, name)
   mkdirSync(dir, { recursive: true })
 
@@ -82,44 +82,19 @@ const webPatchYml = [
   readFileSync(join(REPO_ROOT, 'packages', 'dsh-freehand', 'preset.patch.yml'), 'utf8').trimEnd(),
 ].join('\n\n') + '\n'
 
+const [core, freehand, cycle] = ['dsh-core', 'dsh-freehand', 'dsh-cycle'].map(name => ({
+  pkgName: `@dsh-ai-scientist/${name}`,
+  pkgDir: join(REPO_ROOT, 'packages', name),
+}))
+
 const profiles = [
-  {
-    name: 'core',
-    bundles: ['@dsh-ai-scientist/dsh-core'],
-    localLinks: [
-      {
-        pkgName: '@dsh-ai-scientist/dsh-core',
-        pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
-      },
-    ],
-  },
-  {
-    name: 'freehand',
-    bundles: ['@dsh-ai-scientist/dsh-core', '@dsh-ai-scientist/dsh-freehand'],
-    localLinks: [
-      {
-        pkgName: '@dsh-ai-scientist/dsh-core',
-        pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
-      },
-      {
-        pkgName: '@dsh-ai-scientist/dsh-freehand',
-        pkgDir: join(REPO_ROOT, 'packages', 'dsh-freehand'),
-      },
-    ],
-  },
+  { name: 'core', localLinks: [core] },
+  { name: 'freehand', localLinks: [core, freehand] },
+  { name: 'cycle', localLinks: [core, freehand, cycle] },
   {
     name: 'web',
     bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
-    localLinks: [
-      {
-        pkgName: '@dsh-ai-scientist/dsh-core',
-        pkgDir: join(REPO_ROOT, 'packages', 'dsh-core'),
-      },
-      {
-        pkgName: '@dsh-ai-scientist/dsh-freehand',
-        pkgDir: join(REPO_ROOT, 'packages', 'dsh-freehand'),
-      },
-    ],
+    localLinks: [core, freehand],
     patchYml: webPatchYml,
   },
 ]

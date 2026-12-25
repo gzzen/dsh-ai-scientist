@@ -43,8 +43,34 @@ pnpm run dsh:freehand "Inspect this repo and summarize its structure."
 pnpm run dsh:freehand --patch <(printf -- "- id: freehand-meter\n  disabled: true\n") "List files."
 ```
 
-### 3. `web` (standalone `dsh web` entry point for all setups)
-Standalone Web UI profile ([profiles/web/cordis.patch.yml](profiles/web/cordis.patch.yml)) over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app` that mounts each local agent setup as a selectable preset:
+### 3. `cycle` (headless FreeHand runs)
+
+The [cycle profile](packages/dsh-cycle/cordis.patch.yml) runs up to **3 cycles** by default. Each cycle gets a fresh FreeHand agent, context, transcript, meter and working directory. It receives the original task and only the previous cycle's final reply. The agent can call `finish_run()` and then give its final answer to stop early. A failed or blocked turn stops the run even after that call.
+
+```bash
+pnpm run dsh:cycle "Investigate this problem"
+pnpm run dsh:cycle --max-cycles 10 "Investigate this problem"
+printf 'Check the calculation' | pnpm run dsh:cycle -
+pnpm run dsh:cycle --dump-config
+```
+
+The CLI accepts a positive integer for `--max-cycles`. It reads stdin when the task is omitted or given as `-`. Only the last answer goes to stdout. Progress, the run ID and session directories go to stderr.
+
+To change the defaults, edit `$DSH_HOME/profiles/cycle/cordis.patch.yml` after setup. The CLI limit takes precedence. Custom guidance keeps the cycle number and completion instructions.
+
+```yaml
+- id: cycle-runner
+  config:
+    maxCycles: 5
+    cyclePrompt: |-
+      Check the previous report against the original task.
+      Include absolute paths to artifacts needed by the next cycle.
+```
+
+Run status, session IDs and the stop reason are in `$DSH_HOME/cycles/<runId>/manifest.json`. An abrupt exit can leave a cycle marked `running`. Runs cannot be resumed. Earlier artifacts remain in `$DSH_HOME/freehand-sessions/<runId>-cycle-<n>/work/` by default. These directories share filesystem access. The cycle limit leaves individual cycle duration and report length unbounded.
+
+### 4. `web` (standalone `dsh web` entry point)
+Standalone Web UI profile ([profiles/web/cordis.patch.yml](profiles/web/cordis.patch.yml)) over `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app` with the following selectable presets:
 - **`FreeHand`** ([packages/dsh-freehand/preset.patch.yml](packages/dsh-freehand/preset.patch.yml)) — default (override via `WEB_DEFAULT_PRESET`), using built-in `@deepseek-ai/dsh-persona` + `@deepseek-ai/dsh-tool-bash` plus `freehand-{context,workdir,meter}`.
 - **`Core`** ([packages/dsh-core/preset.patch.yml](packages/dsh-core/preset.patch.yml))
 - Plus the built-in `dsh` presets (`standard`, `minimal`, `cordis`, `ptc`).
